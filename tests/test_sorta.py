@@ -1,0 +1,560 @@
+import contextlib
+import io
+import json
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+from sorta import cli
+from sorta import db as store
+from sorta import faces, finder, llm, organize, quality, safety, scan, search, server
+from sorta.analyze import analyze, choose_date, cross_check
+from sorta import groups as grouping
+from sorta import names
+from sorta.extract import Extracted
+from sorta.groups import Groups
+from sorta.taxonomy import normalize_tag, parse_tag
+
+INVOICE = "Invoice 2024-03-12\nACME GmbH\nWeb hosting 420 EUR"
+ANSWER = {"title": "ACME web hosting", "summary": "Hosting invoice.", "category": "Finance/Invoices",
+          "type": "Bill", "topics": ["Web Hosting"], "organizations": ["ACME GmbH", "Invented Corp"],
+          "people": [], "places": [], "date": "2024-03-12", "keywords": ["server"], "confidence": "high"}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.src, self.lib = self.root / "in", self.root / "lib"
+        self.src.mkdir()
+        self.db = store.connect(self.lib / ".sorta")
+        self.addCleanup(self.db.close)
+
+    def put(self, name, text=INVOICE):
+        path = self.src / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def ingest(self, answer=ANSWER):
+        counts = scan.scan(self.db, [self.src], self.lib)
+        with mock.patch.object(faces, "ready", return_value=False), mock.patch.object(llm, "check"), mock.patch.object(llm, "ask", return_value=dict(answer)):
+            analyze(self.db, self.lib / ".sorta")
+        return counts
+
+    def approve(self):
+        self.db.execute("UPDATE files SET status='approved' WHERE status='analyzed'")
+        self.db.commit()
+
+    def only(self):
+        return self.db.execute("SELECT * FROM files").fetchone()
+
+
+class ScanTest(Base):
+    def test_duplicates_changes_and_skips(self):
+        a = self.put("a.txt")
+        self.put("sub/b.txt")
+        self.put(".hidden.txt")
+        self.put("x.app/c.txt")
+        self.put("empty.txt", "")
+        self.put("tool.exe", "x")
+        c = scan.scan(self.db, [self.src], self.lib)
+        self.assertEqual((c["new"], c["duplicate"], c["unsupported"]), (2, 1, 1))  # the empty file counts, so it can be flagged
+        self.assertEqual(scan.scan(self.db, [self.src], self.lib)["unchanged"], 3)
+        (self.src / "sub/b.txt").unlink()
+        self.db.execute("DELETE FROM paths WHERE path LIKE '%b.txt'")
+        a.write_text("entirely new content")
+        self.assertEqual(scan.scan(self.db, [self.src], self.lib)["new"], 1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM files").fetchone()[0], 2)
+
+    def test_library_is_not_scanned(self):
+        with self.assertRaises(ValueError):
+            scan.scan(self.db, [self.lib], self.lib)
+
+
+class AnalyzeTest(Base):
+    def test_tags_are_normalised_and_invented_names_dropped(self):
+        self.put("scan.txt")
+        self.ingest()
+        f = self.only()
+        self.assertEqual((f["date"], f["date_source"], f["status"]), ("2024-03-12", "content", "analyzed"))
+        self.assertEqual(set(store.get_tags(self.db, f["id"])),
+                         {("type", "invoice"), ("topic", "web-hosting"), ("org", "acme-gmbh"), ("year", "2024")})
+
+    def test_bad_answer_falls_back_to_rules(self):
+        self.put("scan.txt")
+        self.ingest({"category": "../../etc", "title": "x"})
+        f = self.only()
+        self.assertEqual((f["category"], f["confidence"], f["analyzer"]), ("Finance/Invoices", "low", "rules"))
+
+    def test_cross_check(self):
+        def check(category, type_, source="content", kind="document"):
+            r = cross_check(Groups(self.db).names(kind), {"category": category, "type": type_, "confidence": "high"}, source)
+            return r["category"], r["confidence"]
+        self.assertEqual(check("Insurance", "Bill"), ("Finance/Invoices", "medium"))
+        self.assertEqual(check("Finance/Invoices", "invoice"), ("Finance/Invoices", "high"))
+        self.assertEqual(check("Nature", "photo", "modified", "photo"), ("Nature", "medium"))
+        self.assertEqual(check("City", "invoice", "metadata", "video"), ("City", "high"))
+
+    def test_dates(self):
+        when = lambda kind, ex, answer, name="x": choose_date(kind, ex, answer, name, 0)[1]
+        self.assertEqual(when("document", Extracted(text="no year"), {"date": "2021-01-01"}), "modified")
+        self.assertEqual(when("document", Extracted(), {}, "IMG_20230704_1.txt"), "filename")
+        self.assertEqual(when("photo", Extracted(meta={"captured": "2022:05:06 10:00:00"}), {}), "metadata")
+        self.assertEqual(when("photo", Extracted(meta={"captured": "0000:00:00 00:00:00"}), {}), "modified")
+
+    def test_tag_parsing(self):
+        self.assertEqual(normalize_tag(" #Żółć & Co. "), "żółć-co")
+        self.assertEqual(parse_tag("Org: Big Co"), ("org", "big-co"))
+        self.assertEqual(parse_tag("garden"), ("topic", "garden"))
+        self.assertIsNone(parse_tag("org:!!"))
+
+    def test_plurals_reuse_existing_tag(self):
+        self.put("a.txt")
+        self.put("b.txt", INVOICE + "2")
+        self.ingest()
+        store.set_tags(self.db, 1, [("topic", "beach")])
+        store.set_tags(self.db, 2, [("topic", "beaches")], merge_plurals=True)
+        self.assertEqual(store.get_tags(self.db, 2), [("topic", "beach")])
+
+
+class OrganizeTest(Base):
+    def test_copy_then_undo(self):
+        src = self.put("scan.txt")
+        self.ingest()
+        self.approve()
+        self.assertEqual(organize.apply(self.db, self.lib), {"applied": 1, "errors": []})
+        dst = self.lib / "Documents/Finance/Invoices/2024/2024_03_invoice_acme-gmbh.txt"
+        self.assertTrue(dst.exists() and src.exists())
+        self.assertIn("invoice", finder.read(dst))
+        self.assertEqual(organize.undo(self.db, self.lib)["undone"], 1)
+        self.assertFalse((self.lib / "Documents").exists())
+        self.assertTrue(src.exists())
+
+    def test_move_then_undo_restores_original(self):
+        src = self.put("scan.txt")
+        self.ingest()
+        self.approve()
+        organize.apply(self.db, self.lib, move=True)
+        self.assertFalse(src.exists())
+        self.assertEqual(organize.undo(self.db, self.lib)["undone"], 1)
+        self.assertEqual(src.read_text(), INVOICE)
+
+    def test_never_overwrites(self):
+        self.put("a.txt")
+        self.put("b.txt", INVOICE + " second")
+        self.ingest()
+        self.approve()
+        self.assertEqual(organize.apply(self.db, self.lib)["applied"], 2)
+        self.assertEqual(len(list((self.lib / "Documents").rglob("*.txt"))), 2)
+
+    def test_changed_source_is_refused(self):
+        src = self.put("a.txt")
+        self.ingest()
+        self.approve()
+        src.write_text("different")
+        result = organize.apply(self.db, self.lib, move=True)
+        self.assertEqual((result["applied"], len(result["errors"])), (0, 1))
+        self.assertEqual(src.read_text(), "different")
+        self.assertEqual(list((self.lib / "Documents").rglob("*.t*")), [])
+
+    def test_undo_keeps_edited_copy(self):
+        self.put("a.txt")
+        self.ingest()
+        self.approve()
+        organize.apply(self.db, self.lib)
+        dst = Path(self.only()["library_path"])
+        dst.write_text("edited")
+        self.assertEqual(len(organize.undo(self.db, self.lib)["errors"]), 1)
+        self.assertEqual(dst.read_text(), "edited")
+
+    def test_safe_names(self):
+        self.assertEqual(organize.safe_name("../a/b:c\n"), "a b c")
+        self.assertEqual(organize.safe_name("..."), "Untitled")
+        self.assertLessEqual(len(organize.safe_name("ż" * 300).encode()), 150)
+
+    def test_retagging_keeps_users_finder_tags(self):
+        self.put("a.txt")
+        self.ingest()
+        self.approve()
+        organize.apply(self.db, self.lib)
+        f = self.only()
+        finder.write(f["library_path"], ["mine"])
+        organize.edit(self.db, f["id"], {"tags": [("topic", "new")]})
+        self.assertEqual(set(finder.read(f["library_path"])), {"mine", "new"})
+
+
+class SafetyTest(Base):
+    def files(self):
+        return sorted(str(p.relative_to(self.lib)) for p in self.lib.rglob("*") if p.is_file() and ".sorta" not in p.parts)
+
+    def contents(self):
+        """Every distinct user content that exists anywhere."""
+        return {p.read_bytes() for p in self.root.rglob("*") if p.is_file() and ".sorta" not in p.parts and p.suffix != ".csv"}
+
+    def test_duplicates_are_set_aside_and_come_back(self):
+        a, b = self.put("a.txt"), self.put("a copy.txt")
+        self.ingest()
+        self.assertEqual(organize.triage(self.db, self.lib), {"moved": 1, "errors": []})
+        self.assertTrue(a.exists() and not b.exists())
+        self.assertEqual(self.files(), ["_To Verify/Duplicates/a copy.txt", "_To Verify/What was moved.csv"])
+        self.assertEqual(organize.triage(self.db, self.lib)["moved"], 0)
+        organize.undo(self.db, self.lib)
+        self.assertEqual(b.read_text(), INVOICE)
+
+    def test_duplicate_stays_when_kept_copy_changed(self):
+        a, b = self.put("a.txt"), self.put("a copy.txt")
+        self.ingest()
+        a.write_text("changed")
+        self.assertEqual(organize.triage(self.db, self.lib)["moved"], 0)
+        self.assertEqual(b.read_text(), INVOICE)
+
+    def test_damaged_is_flagged_not_approved_in_bulk_and_can_be_kept(self):
+        self.put("bad.docx", "not a zip")
+        self.put("empty.txt", "")
+        self.ingest()
+        self.assertEqual(search.search(self.db, "issue:damaged")[1], 2)
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli.main(["--library", str(self.lib), "approve", "--all"])
+        self.assertEqual(search.search(self.db, "status:approved")[1], 0)
+        self.assertEqual(organize.triage(self.db, self.lib)["moved"], 2)
+        bad = self.db.execute("SELECT id FROM files WHERE name='bad.docx'").fetchone()[0]
+        organize.put_back(self.db, self.lib, bad)
+        self.assertTrue((self.src / "bad.docx").exists())
+        self.assertEqual(organize.triage_plan(self.db), [])
+
+    def test_nothing_is_lost_in_a_full_cycle(self):
+        for name, text in (("a.txt", INVOICE), ("a (1).txt", INVOICE), ("b.txt", "two"), ("e.docx", "broken")):
+            self.put(name, text)
+        self.ingest()
+        before = self.contents()
+        for move in (False, True):
+            self.approve()
+            for step in (lambda: organize.triage(self.db, self.lib), lambda: organize.apply(self.db, self.lib, move=move),
+                         lambda: organize.triage(self.db, self.lib), lambda: organize.undo(self.db, self.lib),
+                         lambda: organize.undo(self.db, self.lib)):
+                step()
+                self.assertEqual(self.contents(), before)
+
+    def test_crash_after_move_is_recovered(self):
+        src = self.put("a.txt")
+        self.ingest()
+        self.approve()
+        with mock.patch.object(organize, "_forget_path", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            organize.apply(self.db, self.lib, move=True)
+        self.db.rollback()
+        self.assertEqual(self.only()["status"], "approved")
+        organize.undo(self.db, self.lib)
+        self.assertEqual((src.read_text(), self.only()["status"]), (INVOICE, "analyzed"))
+
+    def test_rename_never_replaces(self):
+        a, b = self.put("a.txt", "1"), self.put("b.txt", "2")
+        with self.assertRaises(FileExistsError):
+            safety.rename_new(a, b)
+        self.assertEqual((a.read_text(), b.read_text()), ("1", "2"))
+
+    def test_other_disk_keeps_original_if_final_check_fails(self):
+        src, digest = self.put("a.txt"), scan.sha256(self.src / "a.txt")
+        real = Path.stat
+        def other_disk(p, **kw):
+            st = real(p, **kw)
+            return mock.Mock(st_dev=st.st_dev + (p == src), st_mode=st.st_mode)
+        with mock.patch.object(Path, "stat", other_disk):
+            with mock.patch.object(safety, "sha256", side_effect=[digest, digest, "bad"]), self.assertRaises(OSError):
+                safety.move(src, self.root / "x/a.txt", digest)
+            self.assertTrue(src.exists())
+            safety.move(src, self.root / "y/a.txt", digest)
+        self.assertEqual((src.exists(), (self.root / "y/a.txt").read_text()), (False, INVOICE))
+
+    def test_only_safety_module_can_remove_files(self):
+        allowed = {"extract.py": 0, "analyze.py": 1, "faces.py": 3, "safety.py": 2}  # own previews, crops, partial copies
+        for path in Path(organize.__file__).parent.glob("*.py"):
+            text = path.read_text()
+            self.assertEqual(text.count(".unlink("), allowed.get(path.name, 0), path.name)
+            self.assertNotRegex(text, r"rmtree|os\.remove|os\.replace|\.replace\(dst|shutil\.move")
+
+
+class GroupsTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.put("a.txt")
+        self.put("b.txt", "two")
+        self.ingest()
+
+    def resort(self, group, **kw):
+        with mock.patch.object(llm, "check"), mock.patch.object(llm, "ask", return_value={"reason": "fits", "group": group}) as ask:
+            return grouping.resort(self.db, **kw), ask
+
+    def test_group_names_are_safe_and_described(self):
+        self.assertEqual(grouping.save(self.db, "../Home / Gar:den ", " Plants "), "Home/Gar den")
+        for name, text in (("", "x"), ("a/b/c/d", "x"), ("X", " ")):
+            with self.assertRaises(ValueError):
+                grouping.save(self.db, name, text)
+        self.assertEqual(grouping.save(self.db, "finance/invoices", "Only bills"), "Finance/Invoices")
+        g = Groups(self.db)
+        self.assertEqual((g.all["Finance/Invoices"].description, g.is_custom("Finance/Invoices")), ("Only bills", False))
+        self.assertIn("- Home/Gar den [own group]: Plants", g.describe(g.names("document")))
+        self.assertNotIn("Home/Gar den", g.names("video"))
+
+    def test_own_group_is_not_overruled_by_type(self):
+        grouping.save(self.db, "Hosting", "Web hosting papers")
+        self.put("c.txt", INVOICE + "3")
+        self.ingest(ANSWER | {"category": "Hosting"})
+        self.assertEqual(search.search(self.db, "category:hosting")[1], 1)
+
+    def test_filed_and_unfiled_items_are_moved_only_on_accept(self):
+        organize.edit(self.db, 1, {"status": "approved"})
+        organize.apply(self.db, self.lib)
+        first = Path(store.get(self.db, 1)["library_path"])
+        grouping.save(self.db, "Hosting", "Web hosting papers")
+        found, ask = self.resort("Hosting", only="Hosting")
+        self.assertEqual((found, ask.call_count, first.exists()), (2, 2, True))
+        self.assertIn("Web hosting papers", ask.call_args.args[1])
+        choices = {f["id"]: f["proposed"] for f in grouping.proposals(self.db)}
+        self.assertEqual(organize.regroup(self.db, self.lib, choices), {"moved": 2, "errors": []})
+        now = Path(store.get(self.db, 1)["library_path"])
+        self.assertEqual((now.parts[-3], first.exists(), now.read_text()), ("Hosting", False, INVOICE))
+        self.assertEqual(self.resort("Hosting", only="Hosting")[0], 0)
+        with self.assertRaises(ValueError):
+            grouping.remove(self.db, "Hosting")
+        organize.regroup(self.db, self.lib, {1: "Finance/Invoices"})  # there and back again
+        for expected in (now, first):
+            organize.undo(self.db, self.lib)
+            self.assertEqual(store.get(self.db, 1)["library_path"], str(expected))
+            self.assertTrue(expected.is_file())
+        self.assertEqual(store.get(self.db, 1)["category"], "Finance/Invoices")
+        organize.undo(self.db, self.lib)
+        self.assertEqual(store.get(self.db, 1)["status"], "analyzed")
+
+    def test_declined_suggestion_does_not_return(self):
+        grouping.save(self.db, "Hosting", "Web hosting papers")
+        self.resort("Hosting", only="Hosting")
+        organize.decline(self.db, [1])
+        self.assertEqual(self.resort("Hosting", only="Hosting")[0], 1)
+        self.assertEqual([f["id"] for f in grouping.proposals(self.db)], [2])
+
+    def test_crash_while_regrouping_is_recovered(self):
+        organize.edit(self.db, 1, {"status": "approved"})
+        organize.apply(self.db, self.lib)
+        with mock.patch.object(organize, "_set_group", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            organize.regroup(self.db, self.lib, {1: "Health"})
+        self.db.rollback()
+        organize.recover(self.db)
+        f = store.get(self.db, 1)
+        self.assertEqual((f["category"], Path(f["library_path"]).is_file()), ("Health", True))
+
+
+class NamesTest(Base):
+    def photo(self, tags=(), people=0, category="Travel", date="2025-07-02", title="At the lake"):
+        n = self.db.execute("SELECT count(*) FROM files").fetchone()[0]
+        self.db.execute("INSERT INTO files(sha256,size,mtime,name,ext,kind,status,category,date,title,meta) "
+                        "VALUES(?,1,0,'IMG.jpg','jpg','photo','analyzed',?,?,?,?)",
+                        (str(n), category, date, title, json.dumps({"people": people})))
+        file_id = self.db.execute("SELECT max(id) FROM files").fetchone()[0]
+        store.set_tags(self.db, file_id, tags)
+        return store.get(self.db, file_id)
+
+    def stem(self, f, pattern=names.DEFAULTS["media"]):
+        return names.stem(self.db, f, False, pattern)
+
+    def test_people_then_event_then_shot(self):
+        self.db.execute("INSERT INTO people(name,source,vector) VALUES('Anna Maria','x',x'00')")
+        who = [("person", "ben"), ("person", "anna-maria"), ("event", "birthday")]
+        self.assertEqual(self.stem(self.photo(who, 2)), "2025_07_Anna-Maria_Ben")
+        self.assertEqual(self.stem(self.photo([("event", "birthday")], 2)), "2025_07_birthday")
+        self.assertEqual(self.stem(self.photo([("topic", "wedding")])), "2025_07_wedding")
+        for people, shot in ((1, "portrait"), (2, "duo"), (5, "group"), (0, "travel")):
+            self.assertEqual(self.stem(self.photo(people=people)), f"2025_07_{shot}")
+        self.assertEqual(self.stem(self.photo([("type", "group")], 1)), "2025_07_group")  # a corrected tag wins
+        self.assertEqual(self.stem(self.photo([("place", "lake-como")])), "2025_07_lake-como")
+        self.assertEqual(self.stem(self.photo(category="Art & Design")), "2025_07_art-design")
+        self.assertEqual(self.stem(self.photo(category="Other")), "2025_07_At-the-lake")
+        many = self.photo([("person", x) for x in ("a1", "b1", "c1", "d1", "e1", "f1")])
+        self.assertEqual(self.stem(many), "2025_07_A1_B1_C1_D1_and_2_more")
+
+    def test_older_couple_tag_becomes_duo(self):
+        f = self.photo([("type", "couple"), ("type", "photo")])
+        self.db.commit()
+        again = store.connect(self.lib / ".sorta")
+        self.addCleanup(again.close)
+        self.assertEqual(store.get_tags(again, f["id"]), [("type", "duo"), ("type", "photo")])
+        self.assertEqual(self.stem(f), "2025_07_duo")
+        for query in ("type:couple", "type:duo", "duo"):
+            self.assertEqual(search.search(again, query)[1], 1, query)
+
+    def test_patterns(self):
+        f = self.photo([("event", "party")], 1)
+        self.assertEqual(self.stem(f, "{yyyy}-{mm}-{dd}_{who}_{event}_{title}"), "2025-07-02_party_At-the-lake")
+        self.assertEqual(self.stem(f, "{yyyy}_{who}"), "2025_At-the-lake")
+        for bad in ("{nope}", "plain", "{yyyy}/{mm}", "{yyyy", "{}"):
+            with self.assertRaises(ValueError):
+                names.save_pattern(self.db, "media", bad)
+        names.save_pattern(self.db, "media", "{title}")
+        self.assertEqual(names.patterns(self.db)["media"], "{title}")
+        names.save_pattern(self.db, "media", "")
+        self.assertEqual(names.patterns(self.db), names.DEFAULTS)
+
+    def test_rename_filed_items_and_undo(self):
+        for name, text in (("a.txt", INVOICE), ("b.txt", INVOICE + "2"), ("c.txt", INVOICE + "3")):
+            self.put(name, text)
+        self.ingest()
+        self.approve()
+        organize.apply(self.db, self.lib)
+        listing = lambda: sorted(p.name for p in (self.lib / "Documents").rglob("*.txt"))
+        before = ["2024_03_invoice_acme-gmbh.txt", "2024_03_invoice_acme-gmbh_02.txt", "2024_03_invoice_acme-gmbh_03.txt"]
+        self.assertEqual((listing(), organize.rename_plan(self.db)), (before, []))
+        names.save_pattern(self.db, "document", "{yyyy}_{mm}_{title}")
+        store.update(self.db, 1, proposed="Health")
+        plan = [str(i["dst"]) for i in organize.rename_plan(self.db)]
+        self.assertEqual(listing(), before)
+        self.assertEqual(organize.rename(self.db), {"renamed": 3, "errors": []})
+        self.assertEqual(listing(), [f"2024_03_ACME-web-hosting{n}.txt" for n in ("", "_02", "_03")])
+        self.assertEqual(plan, [r[0] for r in self.db.execute("SELECT library_path FROM files ORDER BY name")])
+        self.assertEqual(store.get(self.db, 1)["proposed"], "Health")
+        self.assertEqual(organize.undo(self.db, self.lib)["undone"], 3)
+        self.assertEqual(listing(), before)
+
+
+class QualityTest(unittest.TestCase):
+    def test_rules(self):
+        good = dict(width=4000, height=3000, sharpness=900, brightness=120)
+        check = lambda cat="Nature", kind="photo", **m: quality.low_quality(kind, cat, good | m, cat.startswith("Finance"))
+        self.assertEqual(check(), "")
+        self.assertIn("blurry", check(sharpness=5))
+        self.assertIn("dark", check(brightness=5))
+        self.assertIn("small", check(width=200, height=100))
+        self.assertEqual(check("Finance/Receipts", brightness=252), "")
+
+
+class FacesTest(Base):
+    """Uses made-up vectors, so it needs numpy but neither the models nor pictures of people."""
+
+    def setUp(self):
+        super().setUp()
+        try:
+            import numpy
+        except ImportError:
+            self.skipTest("numpy is not installed")
+        self.np = numpy
+        self.put("a.txt")
+        self.ingest()
+
+    def face(self, *parts):
+        v = self.np.zeros(128, "float32")
+        v[:len(parts)] = parts
+        v /= self.np.linalg.norm(v)
+        return self.db.execute("INSERT INTO faces(file_id,vector) VALUES(1,?)", (v.tobytes(),)).lastrowid
+
+    def person(self, face_id):
+        return self.db.execute("SELECT person FROM faces WHERE id=?", (face_id,)).fetchone()[0]
+
+    def test_naming_spreads_and_a_no_corrects_look_alikes(self):
+        anna = [self.face(1, 0.1 * i) for i in range(3)]
+        other = self.face(1, 0.3, 0.05)
+        sister, sister2 = self.face(1, 0, 0.9), self.face(1, 0, 0.95)
+        stranger = self.face(0, 0, 0, 1)
+        faces.answer(self.db, anna, "name", "Anna")
+        self.assertEqual([self.person(i) for i in (other, sister, sister2, stranger)], ["Anna", "Anna", "Anna", None])
+        self.assertIn(("person", "anna"), store.get_tags(self.db, 1))
+        faces.answer(self.db, [sister], "reject")
+        self.assertEqual([self.person(i) for i in (other, sister, sister2)], ["Anna", None, None])
+        faces.answer(self.db, [sister], "name", "Maria")
+        self.assertEqual([self.person(i) for i in (other, sister2)], ["Anna", "Maria"])
+        self.assertTrue(faces.forget(self.db, "Anna"))
+        self.assertEqual([t for t in store.get_tags(self.db, 1) if t[0] == "person"], [("person", "maria")])
+
+    def test_example_can_be_taken_out(self):
+        a, b = self.face(1), self.face(0, 1)
+        faces.answer(self.db, [a, b], "name", "Anna")
+        faces.answer(self.db, [b], "release")
+        self.assertIsNone(self.person(b))
+        entry = faces.overview(self.db)["people"][0]
+        self.assertEqual((entry["ids"], entry["counter"]), ([a], 0))
+        self.assertEqual([x["label"] for x in faces.in_file(self.db, 1)], ["user", ""])
+
+    def test_groups_and_removed_tags(self):
+        a = [self.face(1, 0.1 * i) for i in range(3)]
+        self.face(0, 1)
+        self.assertEqual([len(g) for g in faces.overview(self.db)["groups"]], [3, 1])
+        faces.answer(self.db, a[:2], "name", "Anna")
+        organize.edit(self.db, 1, {"tags": []})
+        faces.rematch(self.db)
+        self.assertEqual(store.get_tags(self.db, 1), [])
+
+
+class SearchTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.put("a.txt")
+        self.ingest()
+
+    def found(self, query):
+        return search.search(self.db, query)[1]
+
+    def test_queries(self):
+        for query in ("", "host", "hosting acme", '"web hosting"', "server", "org:acme*", "tag:invoice", "year:2024",
+                      "category:finance", "after:2024-03 before:2024-03", "hosting nonexistentword", "ext:txt -topic:beach"):
+            self.assertEqual(self.found(query), 1, query)
+        for query in ("beach", "org:invoice", "-tag:invoice", "-hosting", "before:2024-02", "kind:photo", '"hosting web"'):
+            self.assertEqual(self.found(query), 0, query)
+
+    def test_cli_accepts_leading_exclusion(self):
+        for query, count in ((["-tag:invoice"], 0), (["-topic:beach", "hosting"], 1)):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(cli.main(["--library", str(self.lib), "search", *query]), 0)
+            self.assertIn(f"{count} found", out.getvalue())
+
+    def test_hostile_input_is_harmless(self):
+        for query in ('"', "NEAR(", "a' OR 1=1 --", "* AND", "tag:", "foo:bar", "-", "%", "tag:%"):
+            search.search(self.db, query)
+
+
+class ServerTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.put("a.txt")
+        self.ingest()
+        srv, self.url = server.make_server(self.lib)
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.base, self.token = self.url.split("/?t=")
+
+    def call(self, path, body=None, **headers):
+        req = urllib.request.Request(self.base + path, json.dumps(body).encode() if body is not None else None,
+                                     {"X-Sorta-Token": self.token, **headers})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            return e.code, json.load(e)
+
+    def test_guards(self):
+        self.assertEqual(self.call("/api/files", **{"X-Sorta-Token": "no"})[0], 403)
+        self.assertEqual(self.call("/api/files", Host="evil.example")[0], 403)
+        self.assertEqual(self.call("/api/files/../../etc/passwd")[0], 404)
+
+    def test_review_flow(self):
+        self.assertEqual(self.call("/api/files?q=acme")[1]["total"], 1)
+        self.assertEqual(self.call("/api/files/1", {"category": "../x"})[0], 400)
+        self.assertEqual(self.call("/api/files/1", {"date": "2999-01-01"})[0], 400)
+        code, f = self.call("/api/files/1", {"title": "Renamed", "tags": ["org:New Co"], "status": "approved"})
+        self.assertEqual((code, f["tags"], f["status"]), (200, ["org:new-co"], "approved"))
+        self.assertEqual(self.call("/api/apply", {})[1]["applied"], 1)
+        self.assertEqual(self.call("/api/files/1", {"date": "2020-01-01"})[0], 400)
+        code, f = self.call("/api/files/1", {"category": "Health", "title": "Renamed"})
+        self.assertIn("/Documents/Health/2024/", f["target"])
+        self.assertEqual(self.call("/api/undo", {})[1]["undone"], 1)
+        self.assertIn("/Finance/Invoices/", self.call("/api/files/1")[1]["target"])
+        self.assertEqual(self.call("/api/files/1", {"status": "approved"})[0], 400)
+        self.assertEqual(self.call("/api/undo", {})[1]["undone"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

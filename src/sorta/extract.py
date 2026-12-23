@@ -1,0 +1,156 @@
+"""Turn a file into text, labels, metadata and small preview images, entirely on-device."""
+import hashlib
+import html
+import json
+import re
+import shutil
+import subprocess
+import threading
+import zipfile
+import zlib
+from dataclasses import dataclass, field
+from pathlib import Path
+from xml.etree import ElementTree
+
+SOURCE = Path(__file__).parent / "native" / "sorta-media.swift"
+CACHE = Path.home() / "Library" / "Caches" / "sorta"
+MAX_TEXT = 200_000
+MAX_XML = 50_000_000  # refuse to unpack absurdly large office parts
+
+
+class ExtractError(Exception):
+    pass
+
+
+class DamagedError(ExtractError):
+    """The content itself is broken, as opposed to locked, unsupported or slow."""
+
+
+# Formats macOS may simply not support; failing to open one says nothing about its health.
+UNSURE = set("avi mkv webm mpg mpeg mts dng cr2 cr3 nef arw raf orf rw2".split())
+
+
+@dataclass
+class Extracted:
+    text: str = ""
+    labels: list[str] = field(default_factory=list)
+    images: list[Path] = field(default_factory=list)
+    meta: dict = field(default_factory=dict)
+
+
+def build_helper() -> Path:
+    """Compile the Swift helper once per source version."""
+    digest = hashlib.sha256(SOURCE.read_bytes()).hexdigest()[:12]
+    binary = CACHE / f"sorta-media-{digest}"
+    if not binary.exists():
+        if not shutil.which("swiftc"):
+            raise ExtractError("Swift compiler not found. Install it with: xcode-select --install")
+        CACHE.mkdir(parents=True, exist_ok=True)
+        tmp = binary.with_suffix(".tmp")
+        run = subprocess.run(["swiftc", "-O", str(SOURCE), "-o", str(tmp)], capture_output=True, text=True)
+        if run.returncode:
+            raise ExtractError(f"Could not compile the media helper:\n{run.stderr[-2000:]}")
+        tmp.rename(binary)
+    return binary
+
+
+class MediaHelper:
+    """Keeps one helper process alive so Vision models load only once."""
+
+    def __init__(self):
+        self.proc = None
+
+    def ask(self, mode: str, path: Path, prefix: Path, timeout=180) -> Extracted:
+        if self.proc is None or self.proc.poll() is not None:
+            self.close()
+            self.proc = subprocess.Popen([str(build_helper())], stdin=subprocess.PIPE,
+                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        prefix.parent.mkdir(parents=True, exist_ok=True)
+        timer = threading.Timer(timeout, self.proc.kill)
+        timer.start()
+        try:
+            self.proc.stdin.write(json.dumps({"mode": mode, "path": str(path), "prefix": str(prefix)}) + "\n")
+            self.proc.stdin.flush()
+            line = self.proc.stdout.readline()
+        except BrokenPipeError:
+            line = ""
+        finally:
+            timer.cancel()
+        if not line:
+            self.close()
+            raise ExtractError("The media helper crashed or timed out on this file")
+        reply = json.loads(line)
+        if "error" in reply:
+            broken = reply.get("damaged") and path.suffix.lower().lstrip(".") not in UNSURE
+            raise (DamagedError if broken else ExtractError)(reply["error"])
+        return Extracted(reply["text"][:MAX_TEXT], reply["labels"], [Path(p) for p in reply["images"]], reply["meta"])
+
+    def close(self):
+        if self.proc:
+            self.proc.stdin.close() if self.proc.poll() is None else None
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+            self.proc.stdout.close()
+            self.proc = None
+
+
+def _zip_text(path: Path, pattern: str) -> str:
+    parts = []
+    with zipfile.ZipFile(path) as z:
+        for info in sorted(z.infolist(), key=lambda i: (len(i.filename), i.filename)):
+            if re.fullmatch(pattern, info.filename) and info.file_size < MAX_XML:
+                root = ElementTree.fromstring(z.read(info))
+                parts += [el.text for el in root.iter() if el.tag.rsplit("}", 1)[-1] == "t" and el.text]
+    return "\n".join(parts)
+
+
+def _decode(data: bytes) -> str:
+    encodings = ["utf-16"] if data[:2] in (b"\xff\xfe", b"\xfe\xff") else ["utf-8-sig", "cp1252"]
+    for enc in encodings:
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            pass
+    return data.decode("latin-1")
+
+
+def extract(path: Path, kind: str, prefix: Path, helper: MediaHelper) -> Extracted:
+    ext = path.suffix.lower().lstrip(".")
+    if path.stat().st_size == 0:
+        raise DamagedError("The file is empty")
+    if kind in ("photo", "video"):
+        return helper.ask(kind, path, prefix)
+    if ext == "pdf":
+        return helper.ask("pdf", path, prefix)
+    try:
+        if ext in ("docx", "xlsx", "pptx"):
+            with open(path, "rb") as fh:
+                if fh.read(4) == b"\xd0\xcf\x11\xe0":
+                    raise ExtractError("Office file is password protected or in an old format")
+            with zipfile.ZipFile(path) as z:
+                if z.testzip():
+                    raise zipfile.BadZipFile("part of it is corrupt")
+        if ext in ("doc", "docx", "rtf", "odt"):
+            run = subprocess.run(["textutil", "-convert", "txt", "-stdout", str(path)],
+                                 capture_output=True, timeout=60)
+            if run.returncode:
+                raise ExtractError("Document text could not be read")
+            text = run.stdout.decode("utf-8", "replace")
+        elif ext == "xlsx":
+            text = _zip_text(path, r"xl/sharedStrings\.xml|xl/worksheets/sheet\d+\.xml")
+        elif ext == "pptx":
+            text = _zip_text(path, r"ppt/slides/slide\d+\.xml")
+        else:
+            with open(path, "rb") as fh:
+                text = _decode(fh.read(MAX_TEXT * 4))
+            if ext in ("html", "htm"):
+                text = re.sub(r"(?is)<(script|style)\b.*?</\1\s*>", " ", text)
+                text = html.unescape(re.sub(r"<[^>]+>", " ", text))
+    except (zipfile.BadZipFile, ElementTree.ParseError, zlib.error) as e:
+        raise DamagedError(f"Document is damaged: {e}") from e
+    except (subprocess.TimeoutExpired, RuntimeError, NotImplementedError) as e:  # slow or encrypted
+        raise ExtractError(f"Document could not be read: {e}") from e
+    return Extracted(text=text[:MAX_TEXT])
