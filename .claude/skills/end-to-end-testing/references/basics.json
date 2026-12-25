@@ -1,0 +1,106 @@
+[
+  {
+    "tag": "LOCATE_BY_ROLE_AND_LABEL",
+    "title": "Locate elements by role, label, or visible text with `getByRole`, `getByLabel`, or `getByText`, not by CSS classes or XPath.",
+    "why": "Playwright's best practices prefer user-facing locators, and a role locator also fails when an element loses its accessible name, which is a real bug.",
+    "result": "If you locate by CSS or XPath, tests break when the DOM changes. Use `getByTestId` only when nothing user-facing is stable.",
+    "cost": "accessible markup, which the app needs anyway.",
+    "fix": "Locate by role, label, or text; classes and XPath break on restyling.",
+    "files": [
+      "*.js",
+      "*.jsx",
+      "*.mjs",
+      "*.cjs",
+      "*.ts",
+      "*.tsx",
+      "*.mts"
+    ],
+    "find": "\\.locator\\(\\s*['\\\"`](?:\\.|#|//|xpath=)",
+    "tests": "only",
+    "bad": "await page.locator('.btn-primary').click();",
+    "good": "await page.getByRole('button', { name: 'Save' }).click();",
+    "example": "tests/a.test.tsx"
+  },
+  {
+    "tag": "ASSERT_WITH_AUTO_WAITING",
+    "title": "Assert with auto-waiting assertions such as `await expect(locator).toBeVisible()`, and never wait with `waitForTimeout`.",
+    "why": "Web-first assertions retry until the condition holds or the timeout ends. For state outside the page, use `expect.poll`.",
+    "result": "If you write `expect(await locator.isVisible())`, it checks once: in the probe, it missed a button that appeared after 300 ms. If you use a fixed sleep, it is either too short in CI or wastes time everywhere.",
+    "cost": "nothing.",
+    "fix": "Wait for a state with an expect(locator) assertion, never for a fixed time.",
+    "files": [
+      "*.js",
+      "*.jsx",
+      "*.mjs",
+      "*.cjs",
+      "*.ts",
+      "*.tsx",
+      "*.mts"
+    ],
+    "find": "\\.waitForTimeout\\(",
+    "tests": "only",
+    "bad": "await page.waitForTimeout(500);",
+    "good": "await expect(row).toBeVisible();",
+    "example": "tests/a.test.tsx"
+  },
+  {
+    "tag": "ISOLATE_EACH_TEST",
+    "title": "Isolate each test with its own browser context, storage, and seeded data.",
+    "why": "Playwright gives each test a fresh context; data in the backend must be seeded per test or per worker.",
+    "result": "If tests share state, they fail in parallel or in a different order.",
+    "cost": "a seeding helper.",
+    "fix": "Give each test its own context and data instead of an order.",
+    "files": [
+      "*.js",
+      "*.jsx",
+      "*.mjs",
+      "*.cjs",
+      "*.ts",
+      "*.tsx",
+      "*.mts"
+    ],
+    "find": "describe\\.serial\\(|\\bmode\\s*:\\s*['\\\"]serial['\\\"]",
+    "tests": "only",
+    "bad": "test.describe.serial('cart', () => {});",
+    "good": "test.describe('cart', () => {});",
+    "example": "tests/a.test.tsx"
+  },
+  {
+    "tag": "LOG_IN_ONCE_IN_SETUP",
+    "title": "Log in once in a setup project, save the state to `playwright/.auth/`, reuse it, and add that folder to `.gitignore`.",
+    "why": "The state file holds live session cookies, so Playwright strongly discourages committing it.",
+    "result": "If you log in through the UI in every test, the tests are slow and fragile.",
+    "cost": "one setup project.",
+    "fix": "Log in once in a setup project and reuse the saved state.",
+    "files": [
+      "*.js",
+      "*.jsx",
+      "*.mjs",
+      "*.cjs",
+      "*.ts",
+      "*.tsx",
+      "*.mts"
+    ],
+    "find": "(?i)getByLabel\\(\\s*['\\\"/]password[^;\\n]*\\.fill\\(",
+    "inside": "beforeEach\\(",
+    "tests": "only",
+    "bad": "test.beforeEach(async ({ page }) => {\n  await page.getByLabel('Password').fill(pw);\n});",
+    "good": "test.beforeEach(async ({ page }) => {\n  await page.goto('/');\n});",
+    "example": "tests/a.test.tsx"
+  },
+  {
+    "tag": "RECORD_TRACE_ON_FIRST_RETRY",
+    "title": "Record a Playwright trace on the first retry in CI with `trace: \"on-first-retry\"`.",
+    "why": "The trace shows each action, the DOM, network, and console at failure, which a screenshot cannot.",
+    "result": "If you record on every test, it is expensive.",
+    "cost": "trace storage for failed tests.",
+    "fix": "Set trace to 'on-first-retry'; 'on' slows every run and 'off' leaves nothing to read.",
+    "files": [
+      "playwright.config.*"
+    ],
+    "find": "\\btrace\\s*:\\s*['\\\"](?:on|off)['\\\"]",
+    "bad": "export default { use: { trace: 'on' } };",
+    "good": "export default { use: { trace: 'on-first-retry' } };",
+    "example": "playwright.config.ts"
+  }
+]

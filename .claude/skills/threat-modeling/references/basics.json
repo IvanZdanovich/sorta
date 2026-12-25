@@ -1,0 +1,45 @@
+[
+  {
+    "tag": "STORE_TOKENS_IN_SECURE_STORAGE",
+    "title": "Store refresh tokens in the Keychain or Keystore, and turn off app backup of local data.",
+    "why": "OWASP MASVS lists storage as its first control group; this is practitioner consensus with no published measurement.",
+    "result": "If you keep tokens in plain preferences files, a rooted device and backup tools can read them.",
+    "cost": "key handling code.",
+    "fix": "Store it with expo-secure-store or the Keychain or Keystore; AsyncStorage is plain text.",
+    "files": [
+      "*.js",
+      "*.jsx",
+      "*.mjs",
+      "*.cjs",
+      "*.ts",
+      "*.tsx",
+      "*.mts"
+    ],
+    "find": "AsyncStorage\\.setItem\\([^;\\n]*(?i:token|secret|password)",
+    "bad": "await AsyncStorage.setItem('refreshToken', value);",
+    "good": "await SecureStore.setItemAsync('refreshToken', value);",
+    "example": "src/app.tsx"
+  },
+  {
+    "tag": "KEEP_SECRETS_OUT_OF_PROMPTS",
+    "title": "Keep keys out of system prompts and tool descriptions, and give each tool its own scoped credential.",
+    "why": "OWASP lists system prompt leakage as LLM07:2025, so assume a user can read the prompt.",
+    "result": "If you put a key in the prompt, it is a key in the user's hands.",
+    "cost": "a credential store for tools.",
+    "fix": "Keep keys out of prompts; a user can make the model repeat them.",
+    "files": [
+      "*.py",
+      "*.js",
+      "*.jsx",
+      "*.mjs",
+      "*.cjs",
+      "*.ts",
+      "*.tsx",
+      "*.mts"
+    ],
+    "find": "(?i)\\bsystem\\w*\\s*[:=]\\s*(?:f|\\\"\\\"|'')?[\\\"'`][^\\\"'`]*(?:api[_ ]?key|password|token)\\s*(?:is|:|=)",
+    "bad": "system = \"You help. The api key is abc\"\n",
+    "good": "system = \"You help with orders.\"\n",
+    "example": "src/app.tsx"
+  }
+]

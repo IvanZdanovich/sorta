@@ -1,0 +1,51 @@
+[
+  {
+    "tag": "REPLACE_GENERIC_BUTTON_LABELS",
+    "title": "Replace a generic button or link label, such as \"Submit\" or \"Click here\", with the verb of what it does.",
+    "why": "People scan labels without reading the text around them, and screen readers list links on their own.",
+    "result": "If the label is generic, users must read the whole screen to learn what the button does.",
+    "cost": "a label per action.",
+    "fix": "Name the outcome, such as \"Send invoice\". Keep \"OK\" only in an alert that just informs, and say so in the comment.",
+    "files": [
+      "*.jsx",
+      "*.tsx",
+      "*.html",
+      "*.vue",
+      "*.svelte"
+    ],
+    "find": "<(?P<el>button|a|Button|Link|IconButton)\\b[^<>]*>\\s*(?i:submit|ok|yes|no|click here|here)\\s*</(?P=el)>",
+    "bad": "const a = <button type=\"submit\">Submit</button>;",
+    "good": "const a = <button type=\"submit\">Send invoice</button>;",
+    "example": "src/form.tsx"
+  },
+  {
+    "tag": "REPLACE_GENERIC_BUTTON_LABELS",
+    "title": "Replace a generic button label, such as Text('Submit') or Text('OK'), with the verb of what it does.",
+    "why": "People scan labels without reading the text around them.",
+    "result": "If the label is generic, users must read the whole screen to learn what the button does.",
+    "cost": "a label per action.",
+    "fix": "Name the outcome, such as 'Send invoice'. Keep 'OK' only in an alert that just informs, and say so in the comment.",
+    "files": [
+      "*.dart"
+    ],
+    "find": "\\bchild:\\s*(?:const\\s+)?Text\\(\\s*(?P<q>['\\\"])(?i:submit|ok|yes|no|click here)(?P=q)\\s*[,)]",
+    "bad": "final b = FilledButton(onPressed: f, child: const Text('Submit'));",
+    "good": "final b = FilledButton(onPressed: f, child: const Text('Send invoice'));",
+    "example": "lib/form.dart"
+  },
+  {
+    "tag": "NAME_FEATURE_IN_PURPOSE_STRINGS",
+    "title": "Name the feature in each iOS permission purpose string, rather than saying that the app needs access.",
+    "why": "The string appears in the system alert, and App Review guideline 5.1.1 rejects vague purposes.",
+    "result": "If it says \"This app needs camera access\", review can reject the build, and users deny the prompt.",
+    "cost": "one string per permission.",
+    "fix": "Write the feature and its benefit, such as \"Scan receipts to add expenses\".",
+    "files": [
+      "Info.plist"
+    ],
+    "find": "<key>NS\\w+UsageDescription</key>\\s*<string>\\s*(?i:(?:this|the)\\s+app\\s+(?:needs|requires|wants|would like|uses)\\b[^<]*?\\b(?:access|permission)\\b[^<\\w]*|\\$\\(PRODUCT_NAME\\)[^<]*\\baccess\\b[^<]*|)</string>",
+    "bad": "<key>NSCameraUsageDescription</key>\n<string>This app needs camera access.</string>",
+    "good": "<key>NSCameraUsageDescription</key>\n<string>Scan receipts to add expenses.</string>",
+    "example": "ios/Runner/Info.plist"
+  }
+]

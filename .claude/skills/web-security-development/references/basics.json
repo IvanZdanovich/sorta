@@ -1,0 +1,24 @@
+[
+  {
+    "tag": "BIND_SQL_PARAMETERS",
+    "title": "Bind every SQL parameter, and test each query that takes input with a quote and with an always-true condition.",
+    "why": "A bound value is never read as SQL.",
+    "result": "If you build queries from strings, the quote test fails with an error or a wrong match. An always-true input exposes rows from other tenants. ruff rule S608 and the ZAP active scan also flag such a query.",
+    "cost": "nothing.",
+    "fix": "Bind the value as a parameter; joining it in allows SQL injection.",
+    "files": [
+      "*.py",
+      "*.js",
+      "*.jsx",
+      "*.mjs",
+      "*.cjs",
+      "*.ts",
+      "*.tsx",
+      "*.mts"
+    ],
+    "find": "\\.(?:query|execute|raw)\\(\\s*(?=.{1,4}\\s*(?i:select|insert|update|delete|with)\\b)(?:f[\\\"']|`[^`]*\\$\\{|[\\\"'][^\\\"'\\n]*[\\\"']\\s*[+%])",
+    "bad": "db.query(`select * from u where id = ${id}`);",
+    "good": "db.query('select * from u where id = $1', [id]);",
+    "example": "src/app.js"
+  }
+]

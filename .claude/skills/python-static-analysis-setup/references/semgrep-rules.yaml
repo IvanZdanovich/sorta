@@ -1,0 +1,66 @@
+# semgrep CE rules for a FastAPI service. Run them with `--error` and explicit targets:
+#   uvx semgrep==1.181.0 scan --error --metrics off --config p/python --config semgrep-rules.yaml app/
+# Taint mode stays inside one function: a route parameter passed to a helper in another module
+# before it reaches a sink is not reported.
+rules:
+ - id: user-input-reaches-network-or-filesystem
+   languages: [python]
+   severity: ERROR
+   mode: taint
+   message: >-
+    A request parameter reaches an outbound URL or a filesystem path unchecked (SSRF or path traversal).
+    Validate against an allow-list, or resolve the path and check it stays under its root.
+   pattern-sources:
+    - patterns:
+       - pattern-either:
+          - pattern-inside: |
+             @$R.$VERB(...)
+             def $F(..., $P: str, ...):
+               ...
+          - pattern-inside: |
+             @$R.$VERB(...)
+             async def $F(..., $P: str, ...):
+               ...
+       - metavariable-regex:
+          metavariable: $VERB
+          regex: ^(get|post|put|patch|delete|api_route|websocket)$
+       - pattern: $P
+   pattern-sinks:
+    - patterns:
+       - pattern-either:
+          - pattern: httpx.$M($URL, ...)
+          - pattern: requests.$M($URL, ...)
+          - patterns:
+             - pattern-either:
+                - pattern-inside: |
+                   $CLIENT = httpx.$C(...)
+                   ...
+                - pattern-inside: |
+                   $CLIENT = requests.Session(...)
+                   ...
+                - pattern-inside: |
+                   with httpx.$C(...) as $CLIENT:
+                     ...
+                - pattern-inside: |
+                   async with httpx.$C(...) as $CLIENT:
+                     ...
+                - pattern-inside: |
+                   def $F(..., $CLIENT: httpx.$C, ...):
+                     ...
+                - pattern-inside: |
+                   async def $F(..., $CLIENT: httpx.$C, ...):
+                     ...
+             - pattern: $CLIENT.$M($URL, ...)
+             - metavariable-regex:
+                metavariable: $M
+                regex: ^(get|post|put|patch|delete|head|request|stream)$
+          - pattern: FileResponse($URL, ...)
+          - pattern: open($URL, ...)
+       - focus-metavariable: $URL
+
+ - id: cors-wildcard-with-credentials
+   languages: [python]
+   severity: ERROR
+   message: Wildcard origins with credentials lets any site make authenticated requests. List the origins.
+   patterns:
+    - pattern: $APP.add_middleware(CORSMiddleware, ..., allow_origins=["*"], ..., allow_credentials=True, ...)

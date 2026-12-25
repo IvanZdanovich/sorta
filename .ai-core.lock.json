@@ -1,0 +1,330 @@
+{
+  "schema": 1,
+  "units": {
+    "skills/simple-code-design": {
+      "version": "2.0.3",
+      "ref": "skills/simple-code-design@2.0.3",
+      "dest": ".claude/skills/simple-code-design",
+      "files": {
+        "SKILL.md": "9fffd89072f13270e845c881ab811df364e92622cf44f1b35a270a7a25a5bac7"
+      }
+    },
+    "skills/modular-project-structure": {
+      "version": "1.3.0",
+      "ref": "skills/modular-project-structure@1.3.0",
+      "dest": ".claude/skills/modular-project-structure",
+      "files": {
+        "SKILL.md": "4f7b89053314f4c2817b9daec6b11674451dd9db8da4b09915ac3fac20f0cf7c"
+      }
+    },
+    "skills/risk-based-test-planning": {
+      "version": "3.0.0",
+      "ref": "skills/risk-based-test-planning@3.0.0",
+      "dest": ".claude/skills/risk-based-test-planning",
+      "files": {
+        "SKILL.md": "dd49a727e9ca4909d26880c4b4634f5e063363432848291d3c7965cc69ccb2a8"
+      }
+    },
+    "skills/documentation-writing": {
+      "version": "3.1.0",
+      "ref": "skills/documentation-writing@3.1.0",
+      "dest": ".claude/skills/documentation-writing",
+      "files": {
+        "SKILL.md": "a037456849ec10e028d924177da71508f54154382f05a8a4d3f7a5f80899ef6f",
+        "references/basics.json": "30af65570d7f81c105dbefc036c22a189966dadfdbe13f4c36400478b98f53b2",
+        "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe",
+        "references/check_docs.py": "0b597aa48b90400e5fa82028d0e66f10e04d8d06c2954b0e0b732d1cc25e1f42"
+      }
+    },
+    "skills/llm-evaluation-suite-writing": {
+      "version": "2.0.1",
+      "ref": "skills/llm-evaluation-suite-writing@2.0.1",
+      "dest": ".claude/skills/llm-evaluation-suite-writing",
+      "files": {
+        "SKILL.md": "a3ad8f71296d2421334f54656b929286d5c30e37e1ccaf05d5e2fd8c188acc54"
+      }
+    },
+    "skills/http-api-design": {
+      "version": "3.0.0",
+      "ref": "skills/http-api-design@3.0.0",
+      "dest": ".claude/skills/http-api-design",
+      "files": {
+        "SKILL.md": "f14976f2e9b9854bd55a4a8190478af19f63ddf93afe77e867b6294a81562539",
+        "references/basics.json": "b7b3086efc246d9aabdfa5da5b9a3914f331860d05e88665296bb2a162b60777",
+        "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe"
+      }
+    },
+    "skills/service-call-error-handling": {
+      "version": "3.0.1",
+      "ref": "skills/service-call-error-handling@3.0.1",
+      "dest": ".claude/skills/service-call-error-handling",
+      "files": {
+        "SKILL.md": "da18e81db6c8001644037dd80990c92847088a584154934524d6d298d11f98a8",
+        "references/basics.json": "d02b4a02f7a1488e54c6c35f518c8ca7cad8411194b4e06932fc3d073b879c23",
+        "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe"
+      }
+    },
+    "skills/web-security-development": {
+      "version": "3.0.0",
+      "ref": "skills/web-security-development@3.0.0",
+      "dest": ".claude/skills/web-security-development",
+      "files": {
+        "SKILL.md": "c9b024b3e41b8f92ae9c4e336a1b360bc0f97246d16d261b2bc0c67c3d9b11f6",
+        "references/basics.json": "221af63819e4486d2de59df8c7ac19b95fcbc546ff88fe6ea526554ffef5826f",
+        "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe"
+      }
+    },
+    "skills/threat-modeling": {
+      "version": "2.0.0",
+      "ref": "skills/threat-modeling@2.0.0",
+      "dest": ".claude/skills/threat-modeling",
+      "files": {
+        "SKILL.md": "c72dd90407bd3b64af9f4585a1016d186d367fa48a4132d49895c7c2dd174f7b",
+        "references/basics.json": "3f0bdc6d0c84302819f00ba890815f7c21e702ed1f5befb05f057a8dbd3932c1",
+        "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe"
+      }
+    },
+    "skills/screen-usability-review": {
+      "version": "2.0.1",
+      "ref": "skills/screen-usability-review@2.0.1",
+      "dest": ".claude/skills/screen-usability-review",
+      "files": {
+        "SKILL.md": "953bdc67151694f69b88ca958df6a7946f9bc22348a1cb21ece30f7701f71cfe"
+      }
+    },
+    "skills/form-ux-design": {
+      "version": "2.0.0",
+      "ref": "skills/form-ux-design@2.0.0",
+      "dest": ".claude/skills/form-ux-design",
+      "files": {
+        "SKILL.md": "625eb5ec2c7603207ea8a71a12a9269afbc9589016b23c2176e77b729f6889f3",
+        "references/basics.json": "4bab4188da16bbc10b6ced5dabb2fabd4258b05e46da4ac7ff8af4e41bf55cff",
+        "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe"
+      }
+    },
+    "skills/ux-writing": {
+      "version": "1.2.2",
+      "ref": "skills/ux-writing@1.2.2",
+      "dest": ".claude/skills/ux-writing",
+      "files": {
+        "SKILL.md": "a1ebe624cdc5d341664694836fef4c9003aff0ff93443281a32004bb09388585",
+        "references/basics.json": "3a8ed67890fe9eda1dfbbfa8f16d83d0f69948263a62d972bae728605536abf8",
+        "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe"
+      }
+    },
+    "skills/responsive-layout-development": {
+      "version": "2.0.0",
+      "ref": "skills/responsive-layout-development@2.0.0",
+      "dest": ".claude/skills/responsive-layout-development",
+      "files": {
+        "SKILL.md": "881cc83a1e725b6ffe1803e7dd86b68c307c20899cb2a791a47187ccbdae89bc",
+        "references/basics.json": "7fbada09508cde70ac226c36383b8d0058aee26622597bf6e7ee4867af0ba42e",
+        "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe"
+      }
+    },
+    "skills/web-accessibility-spec": {
+      "version": "2.0.0",
+      "ref": "skills/web-accessibility-spec@2.0.0",
+      "dest": ".claude/skills/web-accessibility-spec",
+      "files": {
+        "SKILL.md": "6e8c935b6752cadd30788329b5ebe2f18126552566cbc9fbb4caa7e12bb53541",
+        "references/basics.json": "a6fdc6236e2ed04ad4957a1bba3b1ddbc5ce32f2f04a18d30f9e5bb6bab45311",
+        "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe",
+        "references/review-checklist.md": "604f16720076b2940c44f87257a6f50555e28737df8c335b9e5b7c9881d9e9b8"
+      }
+    },
+    "skills/web-ux-testing": {
+      "version": "2.0.0",
+      "ref": "skills/web-ux-testing@2.0.0",
+      "dest": ".claude/skills/web-ux-testing",
+      "files": {
+        "SKILL.md": "5b8f158d4a1fcd24c30e2757e49297e022bf1748e38c2e8a5dbc4b7f6a61186c",
+        "references/probe-classes.md": "6b9b37d3b6caa1bd73033d20251409d3f193b8b786b43f17706bee545b2b475b"
+      }
+    },
+    "skills/software-supply-chain-security": {
+      "version": "1.1.1",
+      "ref": "skills/software-supply-chain-security@1.1.1",
+      "dest": ".claude/skills/software-supply-chain-security",
+      "files": {
+        "SKILL.md": "fffd0344d0795c02a17a47d2d09af215d4392a50e921a033aa81227c130fd51c"
+      }
+    },
+    "rules/python-tests": {
+      "version": "2.0.0",
+      "ref": "rules/python-tests@2.0.0",
+      "dest": ".claude/rules",
+      "files": {
+        "python-tests.md": "6a389bfa56ad45284812d95a033e426ea269c502f380b52cdf570d6f87f41399"
+      }
+    },
+    "skills/python-data-oriented-programming": {
+      "version": "4.0.1",
+      "ref": "skills/python-data-oriented-programming@4.0.1",
+      "dest": ".claude/skills/python-data-oriented-programming",
+      "files": {
+        "SKILL.md": "6257ecbde4d046062883bc995e545a9255a17845c7a927982e5431ae46d198d5",
+        "references/basics.json": "36ee35f778f48d46c5eba0d6fa40ff2171019fb39a5a337f8403eba13a041166",
+        "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe"
+      }
+    },
+    "skills/python-functional-programming": {
+      "version": "4.1.0",
+      "ref": "skills/python-functional-programming@4.1.0",
+      "dest": ".claude/skills/python-functional-programming",
+      "files": {
+        "SKILL.md": "e8f24977279ce25ee02b55d7de3619abdb2f7081590fb0c0947c161fd3be1a2d",
+        "references/basics.json": "ac44095b17660204af9e7e0a31ed722a7a185bad3ff8b83d5917d3678d6956f5",
+        "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe"
+      }
+    },
+    "skills/python-performance-optimization": {
+      "version": "2.0.0",
+      "ref": "skills/python-performance-optimization@2.0.0",
+      "dest": ".claude/skills/python-performance-optimization",
+      "files": {
+        "SKILL.md": "a017344ddf66abc18a879b23e7e0e5914df6934cf0a11d36843cc8ad878dad21",
+        "references/basics.json": "775efcf9382321a67a44648d1e308702dca694d4b6fb46f9373bbec9a4c5ff8c",
+        "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe"
+      }
+    },
+    "skills/python-static-analysis-setup": {
+      "version": "2.0.2",
+      "ref": "skills/python-static-analysis-setup@2.0.2",
+      "dest": ".claude/skills/python-static-analysis-setup",
+      "files": {
+        "SKILL.md": "d8028c61fcdb8755104355730fcd839c6b48db3c596997eb1682d57251d1e548",
+        "references/baseline.md": "f47ee49dddf41dbda472afef1447002a8bc017400d709c63bc96f4ad00037f4b",
+        "references/check_async_blocking.py": "ce0f423c8b4384be4551e59dbb498b8c8ebd7aa78a54268ede312af03adf47d4",
+        "references/semgrep-rules.yaml": "50516d20240051769f828a2d9209ce914fe7f928da36ba77bd39040aeba3d96a"
+      }
+    },
+    "skills/python-test-driven-development": {
+      "version": "1.2.2",
+      "ref": "skills/python-test-driven-development@1.2.2",
+      "dest": ".claude/skills/python-test-driven-development",
+      "files": {
+        "SKILL.md": "440b534ea3c82c61c22e145ea215b2c9355bb3503dd814d4831b077720108948",
+        "references/check_red.py": "c6f18e7aa08150cfc1dc6054061eda3f07c64b92ef9f3e964194ce928eaa1a43",
+        "references/check_test_doubles.py": "9fb6cf1aedbd1e754a50d764de3dc1a33a10d5ee752620af4eb89b10179a5dfc"
+      }
+    },
+    "hooks/git-squash-guard": {
+      "version": "1.0.1",
+      "ref": "hooks/git-squash-guard@1.0.1",
+      "dest": ".claude/hooks/git-squash-guard",
+      "files": {
+        "guard.py": "ee99dca67b6b27e4a92f8112f024a091a00bb9b115d443d3d1306d1bc0e1529d",
+        "hook.json": "559eb14f10a1737f53404880971409920ebe883deda9424c9f8caa648b4229f9"
+      }
+    },
+    "skills/project-repository-setup": {
+      "version": "4.0.0",
+      "ref": "skills/project-repository-setup@4.0.0",
+      "dest": ".claude/skills/project-repository-setup",
+      "files": {
+        "SKILL.md": "db804b23e38325a429a79148e8c2d36c0af3bc3146b118433a54e95a45a5ca26"
+      }
+    },
+    "skills/pull-request-writing": {
+      "version": "3.0.3",
+      "ref": "skills/pull-request-writing@3.0.3",
+      "dest": ".claude/skills/pull-request-writing",
+      "files": {
+        "SKILL.md": "921808daf854d066b42adbd6bfa06987103347a7808741ae04bca1e5a9f5b997"
+      }
+    },
+    "templates/git-rules-check": {
+      "version": "1.0.1",
+      "ref": "templates/git-rules-check@1.0.1",
+      "dest": ".githooks",
+      "files": {
+        "check_git_rules.py": "ff8d69980746cd371702354b8cc2398e28b7a12d9ef37c5b2a48f7dbb8c092e6"
+      }
+    },
+    "templates/pull-request": {
+      "version": "1.0.0",
+      "ref": "templates/pull-request@1.0.0",
+      "dest": ".github",
+      "files": {
+        "pull_request_template.md": "1b05ced045520c9910b7e0a620ca883d2b7384ad57e60dace19b17a40731a3f7"
+      }
+    },
+    "skills/end-to-end-testing": {
+      "version": "4.0.0",
+      "ref": "skills/end-to-end-testing@4.0.0",
+      "dest": ".claude/skills/end-to-end-testing",
+      "files": {
+        "SKILL.md": "e5918e86c9b71799853a8f9de83d185e8a7ccf6ae9ae19b2ce1de182586b9082",
+        "references/basics.json": "0940a9f9f6885e349e61945a088630dde7267b88966fddd6518e7e6cbaea0800",
+        "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe"
+      }
+    },
+    "skills/visual-regression-testing": {
+      "version": "1.2.2",
+      "ref": "skills/visual-regression-testing@1.2.2",
+      "dest": ".claude/skills/visual-regression-testing",
+      "files": {
+        "SKILL.md": "989f09558c5a234040bf096aa0dd36234d3eeb237348e307cdba4c40858f3707"
+      }
+    },
+    "agents/guidance-researcher": {
+      "version": "1.0.1",
+      "ref": "agents/guidance-researcher@1.0.1",
+      "dest": ".claude/agents",
+      "files": {
+        "guidance-researcher.md": "d93c3e730458a32d67878bd23b6409059bf9d034201ec818668f58017185b644"
+      }
+    },
+    "rules/guidance-files": {
+      "version": "4.1.0",
+      "ref": "rules/guidance-files@4.1.0",
+      "dest": ".claude/rules",
+      "files": {
+        "guidance-files.md": "03d1720b90fce09fed490f756b49aecc1569c5cbda389f55bdf151b18162c349"
+      }
+    },
+    "skills/ai-core-missing-skill-installation": {
+      "version": "2.0.1",
+      "ref": "skills/ai-core-missing-skill-installation@2.0.1",
+      "dest": ".claude/skills/ai-core-missing-skill-installation",
+      "files": {
+        "SKILL.md": "b21649cbf84027d4ef8d1165aefce2b2c0d45c290e65a54a7486584fb4c15989"
+      }
+    },
+    "skills/claude-rule-writing": {
+      "version": "6.1.0",
+      "ref": "skills/claude-rule-writing@6.1.0",
+      "dest": ".claude/skills/claude-rule-writing",
+      "files": {
+        "SKILL.md": "36065521ab5559c151649684a99ff574aa2942f8b6d250eccfffb85666402932"
+      }
+    },
+    "skills/claude-skill-writing": {
+      "version": "5.1.0",
+      "ref": "skills/claude-skill-writing@5.1.0",
+      "dest": ".claude/skills/claude-skill-writing",
+      "files": {
+        "SKILL.md": "770c04e884c02dd48f7b489137a22252a8631907eef61efd3fa2e84b1c7f767c"
+      }
+    },
+    "skills/claude-subagent-writing": {
+      "version": "4.0.0",
+      "ref": "skills/claude-subagent-writing@4.0.0",
+      "dest": ".claude/skills/claude-subagent-writing",
+      "files": {
+        "SKILL.md": "db15d53dbce4dde57e50bc780edada12471af67bd175a0ae6ce8beb7c71af86b"
+      }
+    },
+    "skills/guidance-topic-research": {
+      "version": "6.1.0",
+      "ref": "skills/guidance-topic-research@6.1.0",
+      "dest": ".claude/skills/guidance-topic-research",
+      "files": {
+        "SKILL.md": "f500c43d1d9d5b75a90282cb8f77b29bce57d7823f3e9d3f4e0680bd085394c0",
+        "references/study-prompt-template.md": "a91bad7044cb502ccc1cf7ebf0ce1968cfa3fa1ae4044b9e948315f020c6f5f6"
+      }
+    }
+  },
+  "source": "github:RootCovenant/ai-core"
+}

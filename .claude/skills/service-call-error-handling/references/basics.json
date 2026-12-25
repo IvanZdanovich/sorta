@@ -1,0 +1,25 @@
+[
+  {
+    "tag": "BACK_OFF_WITH_JITTER",
+    "title": "Back off exponentially with random jitter, a maximum delay, and an attempt limit.",
+    "why": "AWS adds jitter to spread retries out in time.",
+    "result": "If you omit jitter, clients that fail together retry together, hitting the recovering service in waves.",
+    "cost": "slower recovery for a single caller.",
+    "fix": "Add random jitter and a maximum; clients retry in step without it.",
+    "files": [
+      "*.py",
+      "*.js",
+      "*.jsx",
+      "*.mjs",
+      "*.cjs",
+      "*.ts",
+      "*.tsx",
+      "*.mts"
+    ],
+    "find": "\\b2\\s*\\*\\*\\s*\\w*(?:attempt|retr|try|i\\b|n\\b)|Math\\.pow\\(\\s*2\\s*,",
+    "file_lacks": "(?i)random|jitter",
+    "bad": "const d = 100 * 2 ** attempt;",
+    "good": "const d = Math.random() * Math.min(cap, 100 * 2 ** attempt);",
+    "example": "src/app.js"
+  }
+]

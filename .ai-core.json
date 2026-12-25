@@ -1,0 +1,33 @@
+{
+  "source": "github:RootCovenant/ai-core",
+  "ref": "main",
+  "target": ".claude",
+  "skills": {
+    "simple-code-design": "^2.0.3",
+    "modular-project-structure": "^1.3.0",
+    "risk-based-test-planning": "^3.0.0",
+    "documentation-writing": "^3.1.0",
+    "llm-evaluation-suite-writing": "^2.0.1",
+    "http-api-design": "^3.0.0",
+    "service-call-error-handling": "^3.0.1",
+    "web-security-development": "^3.0.0",
+    "threat-modeling": "^2.0.0",
+    "screen-usability-review": "^2.0.1",
+    "form-ux-design": "^2.0.0",
+    "ux-writing": "^1.2.2",
+    "responsive-layout-development": "^2.0.0",
+    "web-accessibility-spec": "^2.0.0",
+    "web-ux-testing": "^2.0.0",
+    "software-supply-chain-security": "^1.1.1"
+  },
+  "rules": {},
+  "agents": {},
+  "hooks": {},
+  "templates": {},
+  "packages": [
+    "git-change-workflow",
+    "python-development",
+    "skill-onboarding",
+    "web-ui-testing"
+  ]
+}
