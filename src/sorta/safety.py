@@ -54,8 +54,12 @@ def _place(src: Path, dst: Path, before, exact) -> Path:
 
 def _copy_file(src: Path, tmp: Path):
     same_dev = src.stat().st_dev == tmp.parent.stat().st_dev
-    if same_dev and sys.platform == "darwin":
-        run = subprocess.run(["cp", "-c", "-p", str(src), str(tmp)], capture_output=True, text=True)
+    if sys.platform == "darwin":
+        if same_dev:
+            run = subprocess.run(["cp", "-c", "-p", str(src), str(tmp)], capture_output=True, text=True)
+            if run.returncode == 0:
+                return
+        run = subprocess.run(["cp", "-p", str(src), str(tmp)], capture_output=True, text=True)
         if run.returncode == 0:
             return
     elif same_dev and sys.platform.startswith("linux"):
@@ -93,6 +97,14 @@ def move(src: Path, dst: Path, digest: str, before=lambda final: None, exact=Fal
                 fcntl.fcntl(fh.fileno(), fcntl.F_FULLFSYNC)
             except OSError:
                 pass  # not supported on network disks; fsync above still ran
+    try:
+        dir_fd = os.open(final.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        pass  # directory fsync not supported on some filesystems
     if sha256(final) != digest or sha256(src) != digest:
         raise OSError(f"Kept the original because a final check failed: {src}")
     src.unlink()
