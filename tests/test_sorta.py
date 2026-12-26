@@ -574,11 +574,19 @@ class ServerTest(Base):
             self.assertEqual(r.status, 204)
 
     def test_reveal_reports_failure(self):
-        with mock.patch.object(server.subprocess, "run", return_value=mock.Mock(returncode=1, stderr="bad option")):
+        fail_proc = mock.Mock(returncode=1)
+        fail_proc.communicate.return_value = ("", "bad option")
+        with mock.patch.object(server.subprocess, "Popen", return_value=fail_proc):
             with mock.patch.object(server.shutil, "which", return_value="/usr/bin/xdg-open"):
                 code, body = self.call("/api/files/1/reveal", {})
         self.assertEqual(code, 400)
         self.assertIn("bad option", body["error"])
+        fg_proc = mock.Mock()
+        fg_proc.communicate.side_effect = server.subprocess.TimeoutExpired("xdg-open", 0.5)
+        with mock.patch.object(server.subprocess, "Popen", return_value=fg_proc):
+            with mock.patch.object(server.shutil, "which", return_value="/usr/bin/xdg-open"):
+                code, body = self.call("/api/files/1/reveal", {})
+        self.assertEqual((code, body), (200, {"ok": True}))
 
     def test_review_flow(self):
         self.assertEqual(self.call("/api/files?q=acme")[1]["total"], 1)

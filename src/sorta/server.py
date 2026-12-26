@@ -285,9 +285,13 @@ def make_server(library: Path, port=0):
                     cmd = ["xdg-open", str(Path(found).parent)]
                 else:
                     raise BadRequest("Showing files in a file manager is not supported on this system")
-                run = subprocess.run(cmd, capture_output=True, text=True, check=False)
-                if run.returncode != 0:
-                    raise BadRequest(run.stderr.strip() or "Could not open file manager")
+                proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                try:
+                    _, stderr = proc.communicate(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    return self.reply({"ok": True})
+                if proc.returncode != 0:
+                    raise BadRequest((stderr or "").strip() or "Could not open file manager")
                 return self.reply({"ok": True})
             f = self.file(db, path)
             if f:
