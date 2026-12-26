@@ -1,5 +1,6 @@
 """Finder tags (extended attributes), so Finder and Spotlight can search by tag too."""
 import ctypes
+import errno
 import os
 import plistlib
 import sys
@@ -28,12 +29,18 @@ def read(path) -> list[str]:
         return []
 
 
-def write(path, tags, remove=()):
-    """Add tags, drop the ones in `remove`, and keep any the user set by hand."""
+def write(path, tags, remove=()) -> bool:
+    """Add tags, drop the ones in `remove`, and keep any the user set by hand.
+
+    Returns False when extended attributes are unsupported on this platform or volume.
+    """
     if not _libc:
-        return
+        return False
     kept = [t for t in read(path) if t.split("\n")[0] not in set(remove) | set(tags)]
     data = plistlib.dumps(kept + list(tags), fmt=plistlib.FMT_BINARY)
     if _libc.setxattr(os.fsencode(path), KEY, data, len(data), 0, 0):
         err = ctypes.get_errno()
+        if err in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS):
+            return False
         raise OSError(err, os.strerror(err), str(path))
+    return True

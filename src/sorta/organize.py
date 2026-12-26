@@ -123,7 +123,10 @@ def apply(db, library: Path, move=False) -> dict:
                 _forget_path(db, src)
             db.commit()
             result["applied"] += 1
-            finder.write(dst, [name for _, name in store.get_tags(db, f["id"])])
+            try:
+                finder.write(dst, [name for _, name in store.get_tags(db, f["id"])])
+            except OSError:
+                pass  # file is safely filed; Finder tags are best-effort
         except OSError as e:
             db.rollback()
             store.update(db, f["id"], error=str(e))
@@ -355,11 +358,23 @@ def edit(db, file_id: int, changes: dict):
         fields |= dict(issue="", issue_note="", kept=1)  # approving means: checked, keep it
     if fields.get("category", f["category"]) == f["proposed"]:
         fields |= dict(proposed="", proposed_note="")
+    date_changed = "date" in fields and fields["date"] != f["date"]
+    if date_changed:
+        fields["date_source"] = "user"
     if fields:
         store.update(db, file_id, **fields)
     if "tags" in changes:
-        store.set_tags(db, file_id, changes["tags"])
+        new_tags = list(changes["tags"])
+    elif date_changed and fields["date"]:
+        new_tags = [t for t in store.get_tags(db, file_id) if t[0] != "year"] + [("year", fields["date"][:4])]
+    else:
+        new_tags = None
+    if new_tags is not None:
+        store.set_tags(db, file_id, new_tags)
         if f["library_path"] and Path(f["library_path"]).is_file():
-            finder.write(f["library_path"], [name for _, name in changes["tags"]], remove=old)
+            try:
+                finder.write(f["library_path"], [name for _, name in new_tags], remove=old)
+            except OSError:
+                pass
     store.reindex(db, file_id)
     db.commit()

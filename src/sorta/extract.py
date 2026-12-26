@@ -97,13 +97,29 @@ class MediaHelper:
             self.proc = None
 
 
-def _zip_text(path: Path, pattern: str) -> str:
+_XML_FORBIDDEN = re.compile(rb"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+
+
+def _read_xml_part(z: zipfile.ZipFile, info: zipfile.ZipInfo) -> ElementTree.Element:
+    with z.open(info) as fh:
+        raw = fh.read(MAX_XML + 1)
+    if len(raw) > MAX_XML:
+        raise ExtractError("Document XML part exceeds size limit")
+    if _XML_FORBIDDEN.search(raw):
+        raise DamagedError("Document XML contains forbidden DTD or entity declarations")
+    return ElementTree.fromstring(raw)
+
+
+def _zip_text(path: Path, pattern: str, all_text=False) -> str:
     parts = []
     with zipfile.ZipFile(path) as z:
         for info in sorted(z.infolist(), key=lambda i: (len(i.filename), i.filename)):
-            if re.fullmatch(pattern, info.filename) and info.file_size < MAX_XML:
-                root = ElementTree.fromstring(z.read(info))
-                parts += [el.text for el in root.iter() if el.tag.rsplit("}", 1)[-1] == "t" and el.text]
+            if re.fullmatch(pattern, info.filename):
+                root = _read_xml_part(z, info)
+                if all_text:
+                    parts += [t.strip() for t in root.itertext() if t.strip()]
+                else:
+                    parts += [el.text for el in root.iter() if el.tag.rsplit("}", 1)[-1] == "t" and el.text]
     return "\n".join(parts)
 
 
@@ -126,19 +142,25 @@ def extract(path: Path, kind: str, prefix: Path, helper: MediaHelper) -> Extract
     if ext == "pdf":
         return helper.ask("pdf", path, prefix)
     try:
-        if ext in ("docx", "xlsx", "pptx"):
+        if ext in ("docx", "xlsx", "pptx", "odt"):
             with open(path, "rb") as fh:
                 if fh.read(4) == b"\xd0\xcf\x11\xe0":
                     raise ExtractError("Office file is password protected or in an old format")
             with zipfile.ZipFile(path) as z:
                 if z.testzip():
                     raise zipfile.BadZipFile("part of it is corrupt")
-        if ext in ("doc", "docx", "rtf", "odt"):
+        if ext in ("doc", "docx", "rtf", "odt") and shutil.which("textutil"):
             run = subprocess.run(["textutil", "-convert", "txt", "-stdout", str(path)],
                                  capture_output=True, timeout=60)
             if run.returncode:
                 raise ExtractError("Document text could not be read")
             text = run.stdout.decode("utf-8", "replace")
+        elif ext == "docx":
+            text = _zip_text(path, r"word/(document|header\d+|footer\d+)\.xml")
+        elif ext == "odt":
+            text = _zip_text(path, r"content\.xml", all_text=True)
+        elif ext in ("doc", "rtf"):
+            raise ExtractError("Reading legacy DOC/RTF files requires macOS textutil")
         elif ext == "xlsx":
             text = _zip_text(path, r"xl/sharedStrings\.xml|xl/worksheets/sheet\d+\.xml")
         elif ext == "pptx":
