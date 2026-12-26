@@ -129,6 +129,45 @@ class FolderSupportTest(unittest.TestCase):
         self.assertEqual(cli.main(["--library", str(self.lib), "scan", "--folders", str(self.src)]), 0)
         self.assertEqual(self.db.execute("SELECT kind FROM files").fetchone()["kind"], "folder")
 
+    def test_folder_preserves_symlinks_empty_dirs_and_ds_store(self):
+        import os
+
+        folder = self._make_folder("proj_links", {
+            "pyproject.toml": "[project]\nname='x'\n",
+            "doc.txt": "Invoice 2024-03-14",
+            ".DS_Store": "finder-meta",
+        })
+        (folder / "empty_dir").mkdir()
+        os.symlink("doc.txt", folder / "doc_link.txt")
+        scan.scan(self.db, [self.src], self.lib)
+        analyze.analyze(self.db, self.lib / ".sorta", use_llm=False)
+        self.db.execute("UPDATE files SET status='approved'")
+        self.db.commit()
+        self.assertEqual(organize.apply(self.db, self.lib, move=False)["applied"], 1)
+        filed = Path(self.db.execute("SELECT library_path FROM files").fetchone()["library_path"])
+        self.assertTrue((filed / "empty_dir").is_dir())
+        self.assertTrue((filed / ".DS_Store").is_file())
+        self.assertTrue((filed / "doc_link.txt").is_symlink())
+        self.assertEqual(os.readlink(filed / "doc_link.txt"), "doc.txt")
+
+    def test_split_refused_with_active_ops_and_rescan_retires_child_files(self):
+        content = {"a.txt": "Invoice 2024-03-14", "raw.psd": "bin"}
+        self._make_folder("pack1", content)
+        self._make_folder("pack1 copy", content)
+        scan.scan(self.db, [self.src], self.lib)
+        analyze.analyze(self.db, self.lib / ".sorta", use_llm=False)
+        self.assertEqual(organize.triage(self.db, self.lib)["moved"], 1)
+        fid = self.db.execute("SELECT id FROM files WHERE kind='folder'").fetchone()["id"]
+        with self.assertRaises(ValueError):
+            organize.split_folder(self.db, fid, self.lib)
+
+        # Rescanning a directory that was previously scanned as individual files retires those child rows
+        self._make_folder("loose", {"one.txt": "hello 2024-01-01"})
+        scan.scan(self.db, [self.src / "loose"], self.lib, auto_folders=False)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM files WHERE kind='document'").fetchone()[0], 1)
+        scan.scan(self.db, [self.src], self.lib, as_folders=True)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM files WHERE kind='document'").fetchone()[0], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

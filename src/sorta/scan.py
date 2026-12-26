@@ -147,6 +147,19 @@ def _register_folder(db, folder: Path) -> str:
         result = "new"
     db.execute("INSERT OR REPLACE INTO paths VALUES(?,?,?,?)",
                (str(folder), file_id, total_size, latest_mtime))
+    # Retire any previously catalogued individual file paths now owned by this folder unit.
+    prefix = str(folder) + os.sep
+    for child in db.execute(
+        "SELECT path, file_id FROM paths WHERE file_id<>? AND substr(path, 1, ?)=?",
+        (file_id, len(prefix), prefix),
+    ).fetchall():
+        db.execute("DELETE FROM paths WHERE path=?", (child["path"],))
+        old_child = store.get(db, child["file_id"])
+        if old_child and not old_child["library_path"] and old_child["status"] != "quarantined":
+            has_other = db.execute("SELECT 1 FROM paths WHERE file_id=?", (old_child["id"],)).fetchone()
+            has_ops = db.execute("SELECT 1 FROM ops WHERE file_id=? AND undone=0", (old_child["id"],)).fetchone()
+            if not has_other and not has_ops:
+                store.delete_file(db, old_child["id"])
     if known and known["file_id"] == file_id:
         return "unchanged"
     if known:
