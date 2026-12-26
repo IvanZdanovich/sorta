@@ -1,0 +1,110 @@
+[
+  {
+    "tag": "USE_COLUMN_EXPRESSIONS",
+    "title": "Use the library's own column expressions, rather than comprehensions or `map`, for data that lives in NumPy, Pandas, Polars, or Arrow.",
+    "why": "Column expressions keep the speed of the library.",
+    "result": "If you use comprehensions or `map` over those columns, you run Python once per row and lose that speed.",
+    "cost": "branching logic reads worse as masks than as a loop.",
+    "fix": "Use the library's column expressions; this runs Python once per row.",
+    "files": [
+      "*.py"
+    ],
+    "find": "\\bnp\\.vectorize\\(|\\.apply\\([^()\\n]*(?:\\([^()]*\\)[^()\\n]*)*axis\\s*=\\s*1|\\.(?:iterrows|itertuples|iter_rows)\\(|\\.map_elements\\(",
+    "bad": "for i, row in df.iterrows():\n    pass\n",
+    "good": "df['c'] = df['a'] * df['b']\n",
+    "example": "src/app.py"
+  },
+  {
+    "tag": "RETURN_NEW_OBJECTS",
+    "title": "Return a new object instead of changing a list, dict, set, or object the function received as an argument.",
+    "why": "Use `sorted()` over `.sort()`, `{**d, key: value}` over `d[key] = value`, and `dataclasses.replace` for records.",
+    "result": "If you change an argument in place, the caller's data changes far from the cause.",
+    "cost": "one copy per change, which adds up on large collections.",
+    "fix": "Return a new object; this changes the caller's argument.",
+    "files": [
+      "*.py"
+    ],
+    "find": "^[ \\t]*(?:async )?def \\w+\\(\\s*(?!self\\b|cls\\b)(?P<n>\\w+)[^)]*\\)[^\\n:]*(?:->[^\\n]*)?:",
+    "block_has": "\\b{n}\\.(?:append|extend|insert|update|sort|reverse|pop|remove|clear|add)\\(",
+    "bad": "def sort_prices(xs):\n    xs.sort()\n    return xs\n",
+    "good": "def sort_prices(xs):\n    return sorted(xs)\n",
+    "example": "src/app.py"
+  },
+  {
+    "tag": "CUT_INFINITE_ITERATORS",
+    "title": "Cut every `itertools.count`, `cycle`, or `repeat` with `islice` or `takewhile` before any code reads it to the end.",
+    "why": "An endless iterator has no last item.",
+    "result": "If you call `list()`, `sum()`, or `sorted()` on it, the call never returns and uses memory until the process is killed.",
+    "cost": "",
+    "fix": "Cut it with islice or takewhile; this never ends.",
+    "files": [
+      "*.py"
+    ],
+    "find": "\\b(?:list|tuple|set|sorted|sum|max|min)\\(\\s*(?:itertools\\.)?(?:count|cycle)\\(",
+    "bad": "xs = list(itertools.count())\n",
+    "good": "xs = list(islice(itertools.count(), 5))\n",
+    "example": "src/app.py"
+  },
+  {
+    "tag": "SORT_BEFORE_GROUPBY",
+    "title": "Sort by the same key before calling `itertools.groupby`, or group with `collections.defaultdict(list)`.",
+    "why": "`groupby` only joins items that sit next to each other.",
+    "result": "If you give it unsorted input, one key comes back as several separate groups.",
+    "cost": "a sort, which loads the whole input into memory.",
+    "fix": "Sort by the same key first; groupby joins only neighbouring items.",
+    "files": [
+      "*.py"
+    ],
+    "find": "(?:\\bitertools\\.|(?<![\\w.]))groupby\\(\\s*(?!sorted\\()(?P<n>\\w+)",
+    "file_lacks": "\\b{n}\\s*=\\s*sorted\\(|\\b{n}\\.sort\\(",
+    "bad": "from itertools import groupby\ng = groupby(rows, key=k)\n",
+    "good": "from itertools import groupby\ng = groupby(sorted(rows, key=k), key=k)\n",
+    "example": "src/app.py"
+  },
+  {
+    "tag": "USE_TEE_ONLY_IN_LOCKSTEP",
+    "title": "Use `itertools.tee` only when its copies are read at about the same pace, and build a list otherwise.",
+    "why": "`tee` keeps every item one copy has read and another has not.",
+    "result": "If one copy runs far ahead, all those items sit in memory.",
+    "cost": "",
+    "fix": "Build a list unless both copies are read at the same pace; tee stores the gap in memory.",
+    "files": [
+      "*.py"
+    ],
+    "find": "(?:\\bitertools\\.|(?<![\\w.]))tee\\(",
+    "bad": "a, b = itertools.tee(xs)\n",
+    "good": "xs = list(xs)\n",
+    "example": "src/app.py"
+  },
+  {
+    "tag": "PUT_CACHE_ON_PURE_ONLY",
+    "title": "Put `functools.cache` or `lru_cache` only on functions whose result depends on their arguments alone.",
+    "why": "A cache returns the stored answer for the same arguments.",
+    "result": "If you cache a function that reads the clock, a file, or an API, it keeps returning the first answer after the source changes.",
+    "cost": "memory that grows with every new argument, so set `maxsize` for wide inputs.",
+    "fix": "Cache only a function that depends on its arguments alone; this result goes stale.",
+    "files": [
+      "*.py"
+    ],
+    "find": "@(?:functools\\.)?(?:lru_cache|cache)\\b[^\\n]*\\n[ \\t]*(?:async )?def \\w+\\([^)]*\\)[^\\n]*:",
+    "block_has": "\\btime\\.time\\(|\\bdatetime\\.(?:now|today)\\(|\\bopen\\(|\\bos\\.environ\\b|\\brandom\\.\\w+\\(|\\brequests\\.\\w+\\(",
+    "bad": "@cache\ndef compute_deadline(x):\n    return x + time.time()\n",
+    "good": "@cache\ndef compute_deadline(x):\n    return x + 1\n",
+    "example": "src/app.py"
+  },
+  {
+    "tag": "USE_DEF_FOR_REAL_LOGIC",
+    "title": "Use `def` with type hints for any function that has a branch or more than one operation, and keep `lambda` for one-step keys.",
+    "why": "`key=lambda r: r.tier` is fine.",
+    "result": "If you write a lambda with nested `if` and `else`, tracebacks show only `<lambda>`, and it cannot carry types or a docstring.",
+    "cost": "a few more lines and one more name.",
+    "fix": "Use def with type hints for a function that has a branch.",
+    "files": [
+      "*.py"
+    ],
+    "find": "\\blambda\\b[^:\\n]*:[^\\n,)\\[]*\\sif\\s",
+    "bad": "pick_rate = lambda x: 1 if x else 2\n",
+    "good": "def pick_rate(x: int) -> int:\n    return 1 if x else 2\n",
+    "example": "src/app.py"
+  }
+]

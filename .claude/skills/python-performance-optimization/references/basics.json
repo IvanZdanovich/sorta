@@ -1,0 +1,65 @@
+[
+  {
+    "tag": "USE_COLUMN_EXPRESSIONS",
+    "title": "Use the library's own column expressions, rather than a row-by-row loop, for data that lives in NumPy, Pandas, Polars, or Arrow.",
+    "why": "Below about 100 elements a plain Python loop is as fast.",
+    "result": "If you loop with Pandas `iterrows` or `apply(axis=1)`, it can be far slower: 200 to 6,000 times slower than column operations in one test.",
+    "cost": "temporary arrays in memory, and branching logic that reads worse as masks.",
+    "fix": "Use the library's column expressions; this runs Python once per row.",
+    "files": [
+      "*.py"
+    ],
+    "find": "\\bnp\\.vectorize\\(|\\.apply\\([^()\\n]*(?:\\([^()]*\\)[^()\\n]*)*axis\\s*=\\s*1|\\.(?:iterrows|itertuples|iter_rows)\\(|\\.map_elements\\(",
+    "bad": "for i, row in df.iterrows():\n    pass\n",
+    "good": "df['c'] = df['a'] * df['b']\n",
+    "example": "src/app.py"
+  },
+  {
+    "tag": "REPORT_LATENCY_PERCENTILES",
+    "title": "Report latency as the 50th, 95th, and 99th percentile rather than as an average.",
+    "why": "Users feel the slow requests, and a page that makes many calls meets one often.",
+    "result": "If you report an average of 100 ms, it can hide 1 request in 100 taking 5 seconds.",
+    "cost": "more samples, since a 99th percentile needs thousands of requests.",
+    "fix": "Report the 50th, 95th, and 99th percentile; an average hides slow requests.",
+    "files": [
+      "*.py"
+    ],
+    "find": "\\b(?:f?mean|average)\\(\\s*\\w*(?:latenc|duration|elapsed)\\w*",
+    "bad": "print(mean(latencies))\n",
+    "good": "print(quantiles(latencies, n=100))\n",
+    "example": "src/app.py"
+  },
+  {
+    "tag": "REPLACE_LINEAR_STEP_IN_LOOP",
+    "title": "Replace a linear-time step inside a loop with a constant-time one.",
+    "why": "Use a `set` or `dict` for `in`, `collections.deque` for `pop(0)`, and `str.join` for building text.",
+    "result": "If you write `self.text += part`, it copies the whole string every time, though the same line on a local name stays fast.",
+    "cost": "extra memory for the set or dict.",
+    "fix": "Use collections.deque; this moves every item on each pass.",
+    "files": [
+      "*.py"
+    ],
+    "find": "\\.pop\\(\\s*0\\s*\\)|\\.insert\\(\\s*0\\s*,",
+    "inside": "^[ \\t]*(?:async )?(?:for|while)\\b[^\\n]*:",
+    "bad": "while q:\n    x = q.pop(0)\n",
+    "good": "while q:\n    x = q.popleft()\n",
+    "example": "src/app.py"
+  },
+  {
+    "tag": "REUSE_ONE_HTTP_CLIENT",
+    "title": "Reuse one HTTP client or session for the life of the process.",
+    "why": "One client keeps its connections open.",
+    "result": "If you create a new `requests.Session` or `httpx.Client` per call, each call opens a new connection and repeats the TLS handshake.",
+    "cost": "shared state to close on shutdown.",
+    "fix": "Reuse one Session or Client; this opens a new connection on every pass.",
+    "files": [
+      "*.py"
+    ],
+    "find": "\\b(?:requests|httpx)\\.(?:get|post|put|patch|delete)\\(",
+    "file_has": "^\\s*import (?:requests|httpx)\\b",
+    "inside": "^[ \\t]*(?:async )?(?:for|while)\\b[^\\n]*:",
+    "bad": "import requests\nfor u in us:\n    requests.get(u, timeout=5)\n",
+    "good": "import requests\nfor u in us:\n    session.get(u, timeout=5)\n",
+    "example": "src/app.py"
+  }
+]

@@ -1,0 +1,18 @@
+[
+  {
+    "tag": "PREFER_INTRINSIC_LAYOUT",
+    "title": "Prefer intrinsic layouts such as `grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr))` and `flex-wrap` over fixed widths and many breakpoints.",
+    "why": "Intrinsic layouts adapt to content and space without a breakpoint per device. This is practitioner consensus.",
+    "result": "A fixed width overflows on a screen narrower than itself, so the page scrolls sideways.",
+    "cost": "less exact control at each width.",
+    "fix": "Use max-width, or a grid with auto-fit and minmax; this overflows small screens.",
+    "files": [
+      "*.css",
+      "*.scss"
+    ],
+    "find": "(?<![-\\w(])width\\s*:\\s*(?:[4-9]\\d\\d|\\d{4,})px",
+    "bad": ".a { width: 960px; }",
+    "good": ".a { max-width: 960px; }",
+    "example": "src/app.css"
+  }
+]

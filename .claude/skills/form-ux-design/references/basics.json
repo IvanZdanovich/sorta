@@ -1,0 +1,58 @@
+[
+  {
+    "tag": "GIVE_EVERY_FIELD_VISIBLE_LABEL",
+    "title": "Give every field a visible label outside the input, never a placeholder alone.",
+    "why": "Screen readers and autofill rely on the label.",
+    "result": "If you use a placeholder alone, it disappears when the user types, so they lose the question while answering it.",
+    "cost": "vertical space per field.",
+    "fix": "Add a visible label; a placeholder disappears when the user types.",
+    "files": [
+      "*.jsx",
+      "*.tsx",
+      "*.html"
+    ],
+    "find": "<input\\b",
+    "block": "tag",
+    "block_has": "\\bplaceholder=",
+    "file_lacks": "(?i)<\\w*label\\b",
+    "bad": "const a = <input placeholder=\"Email\" />;",
+    "good": "const a = <label>Email <input placeholder=\"a@b.c\" /></label>;",
+    "example": "src/app.tsx"
+  },
+  {
+    "tag": "ALLOW_PASTE_IN_AUTH_FIELDS",
+    "title": "Allow paste, password managers, and autofill in password and one-time-code fields.",
+    "why": "WCAG 2.2 criterion 3.3.8 Accessible Authentication forbids login steps that rely on memory or retyping without such help.",
+    "result": "If you block paste, password managers break.",
+    "cost": "nothing.",
+    "fix": "Allow paste; blocking it breaks password managers.",
+    "files": [
+      "*.jsx",
+      "*.tsx",
+      "*.html"
+    ],
+    "find": "onPaste=\\{[^\\n]*preventDefault",
+    "bad": "const a = <input onPaste={(e) => e.preventDefault()} />;",
+    "good": "const a = <input autoComplete=\"current-password\" />;",
+    "example": "src/app.tsx"
+  },
+  {
+    "tag": "ALLOW_PASTE_IN_AUTH_FIELDS",
+    "title": "Allow paste, password managers, and autofill in password and one-time-code fields.",
+    "why": "WCAG 2.2 criterion 3.3.8 Accessible Authentication forbids login steps that rely on memory or retyping without such help.",
+    "result": "If you block paste, password managers break.",
+    "cost": "nothing.",
+    "fix": "Set autocomplete to current-password, new-password, or one-time-code.",
+    "files": [
+      "*.jsx",
+      "*.tsx",
+      "*.html"
+    ],
+    "find": "<input\\b",
+    "block": "tag",
+    "block_has": "(?i)(?=[\\s\\S]*type=[\\\"']password)[\\s\\S]*autocomplete=[\\\"']off",
+    "bad": "const a = <input type=\"password\" autoComplete=\"off\" />;",
+    "good": "const a = <input type=\"password\" autoComplete=\"new-password\" />;",
+    "example": "src/app.tsx"
+  }
+]

@@ -1,0 +1,7 @@
+{
+ "description": "Use when agents commit, push, and merge in a repo, to block commits and pushes on the default branch, force pushes, skipped hooks, and any merge of a pull request that is not a squash.",
+ "events": ["PreToolUse"],
+ "matcher": "Bash",
+ "command": "python3 -I \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/git-squash-guard/guard.py",
+ "timeout": 10
+}

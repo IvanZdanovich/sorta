@@ -1,0 +1,33 @@
+[
+  {
+    "tag": "EXPRESS_LOGIC_AS_ARRAYS",
+    "title": "Express per-element logic as array expressions, masks, and `np.where` rather than Python loops, `np.vectorize`, `DataFrame.apply`, or Polars `map_elements`.",
+    "why": "Array expressions keep the speed of the columnar layout.",
+    "result": "If you use those other forms, the interpreter runs once per element, so the layout's speed is lost. A rolling `apply` with a Python function ran 227 times slower than the built-in rolling mean.",
+    "cost": "temporary arrays, and branching logic that reads worse as masks.",
+    "fix": "Use the library's column expressions; this runs Python once per row.",
+    "files": [
+      "*.py"
+    ],
+    "find": "\\bnp\\.vectorize\\(|\\.apply\\([^()\\n]*(?:\\([^()]*\\)[^()\\n]*)*axis\\s*=\\s*1|\\.(?:iterrows|itertuples|iter_rows)\\(|\\.map_elements\\(",
+    "bad": "for i, row in df.iterrows():\n    pass\n",
+    "good": "df['c'] = df['a'] * df['b']\n",
+    "example": "src/app.py"
+  },
+  {
+    "tag": "LIST_TEST_TOOLS_AS_DEV",
+    "title": "List `hypothesis` and `pytest` under the dev dependency group and NumPy, Arrow, or Polars under runtime dependencies.",
+    "why": "Only runtime dependencies ship to consumers.",
+    "result": "If you put a property library there, it ships to every consumer and widens their resolver conflicts for nothing.",
+    "cost": "",
+    "fix": "Move pytest and hypothesis to the dev dependency group.",
+    "files": [
+      "pyproject.toml"
+    ],
+    "find": "^dependencies\\s*=\\s*\\[",
+    "block_has": "[\\\"'](?:pytest|hypothesis)\\b",
+    "bad": "[project]\ndependencies = [\"numpy\", \"pytest>=8\"]\n",
+    "good": "[project]\ndependencies = [\"numpy\"]\n[dependency-groups]\ndev = [\"pytest>=8\"]\n",
+    "example": "pyproject.toml"
+  }
+]

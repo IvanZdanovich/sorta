@@ -1,0 +1,24 @@
+[
+  {
+    "tag": "USE_GET_FOR_READS_ONLY",
+    "title": "Use GET for reads, and never change server state in GET, HEAD, or OPTIONS.",
+    "why": "RFC 9110 defines these methods as safe, so crawlers, prefetchers, and caches call them freely.",
+    "result": "If a GET deletes or sends email, it runs whenever a link preview loads.",
+    "cost": "a separate endpoint for each action.",
+    "fix": "Use POST, PUT, PATCH, or DELETE; crawlers and prefetch call GET on their own.",
+    "files": [
+      "*.py",
+      "*.js",
+      "*.jsx",
+      "*.mjs",
+      "*.cjs",
+      "*.ts",
+      "*.tsx",
+      "*.mts"
+    ],
+    "find": "(?i)\\b(?:app|router|api|fastify|server)\\.get\\(\\s*['\\\"][^'\\\"\\n]*/(?:delete|create|update|remove|cancel)\\b",
+    "bad": "app.get('/users/:id/delete', h);",
+    "good": "app.delete('/users/:id', h);",
+    "example": "src/app.js"
+  }
+]
