@@ -11,6 +11,7 @@ import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree
+from xml.parsers import expat
 
 SOURCE = Path(__file__).parent / "native" / "sorta-media.swift"
 CACHE = Path.home() / "Library" / "Caches" / "sorta"
@@ -106,10 +107,14 @@ def _read_xml_part(z: zipfile.ZipFile, info: zipfile.ZipInfo) -> ElementTree.Ele
         raw = fh.read(MAX_XML + 1)
     if len(raw) > MAX_XML:
         raise ExtractError("Document XML part exceeds size limit")
-    parser = ElementTree.XMLParser()
-    parser.parser.StartDoctypeDeclHandler = _forbid_dtd
-    parser.parser.EntityDeclHandler = _forbid_dtd
-    return ElementTree.fromstring(raw, parser=parser)
+    checker = expat.ParserCreate()
+    checker.StartDoctypeDeclHandler = _forbid_dtd
+    checker.EntityDeclHandler = _forbid_dtd
+    try:
+        checker.Parse(raw, True)
+    except expat.ExpatError as e:
+        raise DamagedError(f"Document XML is malformed: {e}") from e
+    return ElementTree.fromstring(raw)
 
 
 def _zip_text(path: Path, pattern: str, all_text=False) -> str:
