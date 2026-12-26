@@ -158,7 +158,7 @@ def make_server(library: Path, port=0):
             query_token = args.get("t", "")
             header_token = self.headers.get("X-Sorta-Token") or ""
             cookie_token = self._cookie_token()
-            given = header_token or cookie_token or query_token
+            given = header_token or query_token or cookie_token
             if not secrets.compare_digest(given.encode(), token.encode()):
                 return self.reply({"error": "Open the link that `sorta review` printed"}, 403)
             if method == "GET" and url.path == "/" and query_token:

@@ -609,8 +609,9 @@ class ServerTest(Base):
                 return None
 
         opener = urllib.request.build_opener(NoRedirect)
+        stale_req = urllib.request.Request(self.url, headers={"Cookie": "sorta_session=stale-old-token"})
         with self.assertRaises(urllib.error.HTTPError) as ctx:
-            opener.open(self.url)
+            opener.open(stale_req)
         self.assertEqual(ctx.exception.code, 302)
         cookie = ctx.exception.headers["Set-Cookie"]
         self.assertIn("HttpOnly", cookie)
