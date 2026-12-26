@@ -1,16 +1,20 @@
 import contextlib
+import errno
 import io
 import json
+import sys
 import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 from unittest import mock
 
 from sorta import cli
 from sorta import db as store
+from sorta import extract as extractor
 from sorta import faces, finder, llm, organize, quality, safety, scan, search, server
 from sorta.analyze import analyze, choose_date, cross_check
 from sorta import groups as grouping
@@ -102,7 +106,8 @@ class AnalyzeTest(Base):
         self.assertEqual(check("City", "invoice", "metadata", "video"), ("City", "high"))
 
     def test_dates(self):
-        when = lambda kind, ex, answer, name="x": choose_date(kind, ex, answer, name, 0)[1]
+        def when(kind, ex, answer, name="x"):
+            return choose_date(kind, ex, answer, name, 0)[1]
         self.assertEqual(when("document", Extracted(text="no year"), {"date": "2021-01-01"}), "modified")
         self.assertEqual(when("document", Extracted(), {}, "IMG_20230704_1.txt"), "filename")
         self.assertEqual(when("photo", Extracted(meta={"captured": "2022:05:06 10:00:00"}), {}), "metadata")
@@ -131,7 +136,8 @@ class OrganizeTest(Base):
         self.assertEqual(organize.apply(self.db, self.lib), {"applied": 1, "errors": []})
         dst = self.lib / "Documents/Finance/Invoices/2024/2024_03_invoice_acme-gmbh.txt"
         self.assertTrue(dst.exists() and src.exists())
-        self.assertIn("invoice", finder.read(dst))
+        if sys.platform == "darwin":
+            self.assertIn("invoice", finder.read(dst))
         self.assertEqual(organize.undo(self.db, self.lib)["undone"], 1)
         self.assertFalse((self.lib / "Documents").exists())
         self.assertTrue(src.exists())
@@ -178,6 +184,7 @@ class OrganizeTest(Base):
         self.assertEqual(organize.safe_name("..."), "Untitled")
         self.assertLessEqual(len(organize.safe_name("ż" * 300).encode()), 150)
 
+    @unittest.skipUnless(sys.platform == "darwin", "Finder extended attributes require macOS")
     def test_retagging_keeps_users_finder_tags(self):
         self.put("a.txt")
         self.ingest()
@@ -187,6 +194,26 @@ class OrganizeTest(Base):
         finder.write(f["library_path"], ["mine"])
         organize.edit(self.db, f["id"], {"tags": [("topic", "new")]})
         self.assertEqual(set(finder.read(f["library_path"])), {"mine", "new"})
+
+    def test_apply_succeeds_when_finder_xattrs_unsupported(self):
+        self.put("scan.txt")
+        self.ingest()
+        self.approve()
+        with mock.patch.object(finder, "write", side_effect=OSError(errno.ENOTSUP, "not supported")):
+            result = organize.apply(self.db, self.lib)
+        self.assertEqual(result, {"applied": 1, "errors": []})
+        self.assertEqual(self.only()["status"], "applied")
+
+    def test_date_edit_updates_year_tag_and_source(self):
+        self.put("scan.txt")
+        self.ingest()
+        f = self.only()
+        organize.edit(self.db, f["id"], {"date": "2023-05-01"})
+        updated = self.only()
+        self.assertEqual(updated["date_source"], "user")
+        tags = store.get_tags(self.db, f["id"])
+        self.assertIn(("year", "2023"), tags)
+        self.assertNotIn(("year", "2024"), tags)
 
 
 class SafetyTest(Base):
@@ -235,7 +262,7 @@ class SafetyTest(Base):
         before = self.contents()
         for move in (False, True):
             self.approve()
-            for step in (lambda: organize.triage(self.db, self.lib), lambda: organize.apply(self.db, self.lib, move=move),
+            for step in (lambda: organize.triage(self.db, self.lib), lambda m=move: organize.apply(self.db, self.lib, move=m),
                          lambda: organize.triage(self.db, self.lib), lambda: organize.undo(self.db, self.lib),
                          lambda: organize.undo(self.db, self.lib)):
                 step()
@@ -405,7 +432,8 @@ class NamesTest(Base):
         self.ingest()
         self.approve()
         organize.apply(self.db, self.lib)
-        listing = lambda: sorted(p.name for p in (self.lib / "Documents").rglob("*.txt"))
+        def listing():
+            return sorted(p.name for p in (self.lib / "Documents").rglob("*.txt"))
         before = ["2024_03_invoice_acme-gmbh.txt", "2024_03_invoice_acme-gmbh_02.txt", "2024_03_invoice_acme-gmbh_03.txt"]
         self.assertEqual((listing(), organize.rename_plan(self.db)), (before, []))
         names.save_pattern(self.db, "document", "{yyyy}_{mm}_{title}")
@@ -423,7 +451,8 @@ class NamesTest(Base):
 class QualityTest(unittest.TestCase):
     def test_rules(self):
         good = dict(width=4000, height=3000, sharpness=900, brightness=120)
-        check = lambda cat="Nature", kind="photo", **m: quality.low_quality(kind, cat, good | m, cat.startswith("Finance"))
+        def check(cat="Nature", kind="photo", **m):
+            return quality.low_quality(kind, cat, good | m, cat.startswith("Finance"))
         self.assertEqual(check(), "")
         self.assertIn("blurry", check(sharpness=5))
         self.assertIn("dark", check(brightness=5))
@@ -539,6 +568,25 @@ class ServerTest(Base):
         self.assertEqual(self.call("/api/files", **{"X-Sorta-Token": "no"})[0], 403)
         self.assertEqual(self.call("/api/files", Host="evil.example")[0], 403)
         self.assertEqual(self.call("/api/files/../../etc/passwd")[0], 404)
+        self.assertEqual(self.call("/api/files/1", {}, **{"Content-Length": str(server.MAX_BODY + 1)})[0], 413)
+        req = urllib.request.Request(self.base + "/favicon.ico")
+        with urllib.request.urlopen(req) as r:
+            self.assertEqual(r.status, 204)
+
+    def test_reveal_reports_failure(self):
+        fail_proc = mock.Mock(returncode=1)
+        fail_proc.communicate.return_value = ("", "bad option")
+        with mock.patch.object(server.subprocess, "Popen", return_value=fail_proc):
+            with mock.patch.object(server.shutil, "which", return_value="/usr/bin/xdg-open"):
+                code, body = self.call("/api/files/1/reveal", {})
+        self.assertEqual(code, 400)
+        self.assertIn("bad option", body["error"])
+        fg_proc = mock.Mock()
+        fg_proc.communicate.side_effect = server.subprocess.TimeoutExpired("xdg-open", 0.5)
+        with mock.patch.object(server.subprocess, "Popen", return_value=fg_proc):
+            with mock.patch.object(server.shutil, "which", return_value="/usr/bin/xdg-open"):
+                code, body = self.call("/api/files/1/reveal", {})
+        self.assertEqual((code, body), (200, {"ok": True}))
 
     def test_review_flow(self):
         self.assertEqual(self.call("/api/files?q=acme")[1]["total"], 1)
@@ -554,6 +602,35 @@ class ServerTest(Base):
         self.assertIn("/Finance/Invoices/", self.call("/api/files/1")[1]["target"])
         self.assertEqual(self.call("/api/files/1", {"status": "approved"})[0], 400)
         self.assertEqual(self.call("/api/undo", {})[1]["undone"], 1)
+
+
+class ExtractSecurityTest(Base):
+    def _make_zip(self, name: str, entries: dict[str, bytes]) -> Path:
+        path = self.src / name
+        with zipfile.ZipFile(path, "w") as z:
+            for k, v in entries.items():
+                z.writestr(k, v)
+        return path
+
+    def test_xml_dtd_and_entity_rejected(self):
+        xml = '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY x "boom">]><w:document><w:t>&x;</w:t></w:document>'
+        for name, data in (("bomb.docx", xml.encode("utf-8")), ("bomb16.docx", xml.encode("utf-16"))):
+            p = self._make_zip(name, {"word/document.xml": data})
+            with mock.patch.object(extractor.shutil, "which", return_value=None):
+                with self.assertRaises(extractor.DamagedError):
+                    extractor.extract(p, "document", self.root / "pre", extractor.MediaHelper())
+
+    def test_docx_and_odt_extract_without_textutil(self):
+        docx = self._make_zip("ok.docx", {"word/document.xml": b'<w:doc xmlns:w="urn:w"><w:t>Hello DOCX</w:t></w:doc>'})
+        odt = self._make_zip("ok.odt", {"content.xml": b'<office:text xmlns:office="urn:o"><p>Hello ODT</p></office:text>'})
+        with mock.patch.object(extractor.shutil, "which", return_value=None):
+            self.assertIn("Hello DOCX", extractor.extract(docx, "document", self.root / "p1", extractor.MediaHelper()).text)
+            self.assertIn("Hello ODT", extractor.extract(odt, "document", self.root / "p2", extractor.MediaHelper()).text)
+
+    def test_find_in_box_handles_unreadable_image(self):
+        eng = object.__new__(faces.Engine)
+        eng.cv2 = mock.Mock(imread=mock.Mock(return_value=None))
+        self.assertIsNone(eng.find_in_box(Path("/nonexistent.jpg"), [0.1, 0.1, 0.5, 0.5]))
 
 
 if __name__ == "__main__":

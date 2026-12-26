@@ -90,6 +90,8 @@ class Engine:
     def find_in_box(self, image_path: Path, box):
         """The clearest face inside a hand-drawn box (fractions of the picture), or None. Enlarges and is less strict."""
         image = self.cv2.imread(str(image_path))
+        if image is None:
+            return None
         h, w = image.shape[:2]
         x, y, bw, bh = box
         pad = 0.25
@@ -113,7 +115,8 @@ class Engine:
         pad = 0.3 * max(fw, fh)
         crop = image[max(0, int(y - pad)):int(y + fh + pad), max(0, int(x - pad)):int(x + fw + pad)]
         crop = self.cv2.resize(crop, (160, max(1, int(160 * crop.shape[0] / crop.shape[1]))))
-        return vector / np.linalg.norm(vector), self.cv2.imencode(".jpg", crop)[1].tobytes()
+        norm = float(np.linalg.norm(vector))
+        return (vector / norm if norm > 0 else vector), self.cv2.imencode(".jpg", crop)[1].tobytes()
 
     def stills(self, path, kind, prefix, helper) -> list:
         images = helper.ask(f"{kind}-stills", path, prefix).images
@@ -332,7 +335,9 @@ def overview(db, max_groups=40) -> dict:
             g = groups[int(sims.argmax())]
             g["ids"].append(r["id"])
             g["sum"] = g["sum"] + v
-            centres[int(sims.argmax())] = g["sum"] / np.linalg.norm(g["sum"])
+            norm = float(np.linalg.norm(g["sum"]))
+            if norm > 0:
+                centres[int(sims.argmax())] = g["sum"] / norm
         else:
             groups.append({"ids": [r["id"]], "sum": v})
             centres = np.vstack([centres, v])

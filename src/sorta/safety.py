@@ -8,6 +8,7 @@ import ctypes
 import errno
 import fcntl
 import os
+import shutil
 import subprocess
 import sys
 import uuid
@@ -51,14 +52,29 @@ def _place(src: Path, dst: Path, before, exact) -> Path:
     raise FileExistsError(errno.EEXIST, "A different file is already there", str(dst))
 
 
+def _copy_file(src: Path, tmp: Path):
+    same_dev = src.stat().st_dev == tmp.parent.stat().st_dev
+    if sys.platform == "darwin":
+        if same_dev:
+            run = subprocess.run(["cp", "-c", "-p", str(src), str(tmp)], capture_output=True, text=True)
+            if run.returncode == 0:
+                return
+        run = subprocess.run(["cp", "-p", str(src), str(tmp)], capture_output=True, text=True)
+        if run.returncode == 0:
+            return
+    elif same_dev and sys.platform.startswith("linux"):
+        run = subprocess.run(["cp", "--reflink=auto", "-p", str(src), str(tmp)], capture_output=True, text=True)
+        if run.returncode == 0:
+            return
+    shutil.copy2(src, tmp)
+
+
 def copy(src: Path, dst: Path, digest: str, before=lambda final: None, exact=False) -> Path:
-    """Verified copy; an instant clone on APFS. `before(final)` runs just before it appears."""
+    """Verified copy; an instant clone on APFS/reflink FS when on the same disk."""
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.parent / f".sorta-{uuid.uuid4().hex}.tmp"
     try:
-        run = subprocess.run(["cp", "-c", "-p", str(src), str(tmp)], capture_output=True, text=True)
-        if run.returncode:
-            raise OSError(f"Copy failed: {run.stderr.strip()}")
+        _copy_file(src, tmp)
         if sha256(tmp) != digest:
             raise OSError("The file changed since it was scanned. Scan it again")
         return _place(tmp, dst, before, exact)
@@ -81,6 +97,14 @@ def move(src: Path, dst: Path, digest: str, before=lambda final: None, exact=Fal
                 fcntl.fcntl(fh.fileno(), fcntl.F_FULLFSYNC)
             except OSError:
                 pass  # not supported on network disks; fsync above still ran
+    try:
+        dir_fd = os.open(final.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        pass  # directory fsync not supported on some filesystems
     if sha256(final) != digest or sha256(src) != digest:
         raise OSError(f"Kept the original because a final check failed: {src}")
     src.unlink()

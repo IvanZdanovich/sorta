@@ -2,7 +2,9 @@
 import json
 import re
 import secrets
+import shutil
 import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -16,9 +18,14 @@ from .taxonomy import parse_tag
 
 PAGE = Path(__file__).parent / "ui" / "index.html"
 CSP = "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'"
+MAX_BODY = 1_048_576
 
 
 class BadRequest(Exception):
+    pass
+
+
+class PayloadTooLarge(Exception):
     pass
 
 
@@ -68,23 +75,30 @@ def clean_changes(f, body, names) -> dict:
 
 
 def make_server(library: Path, port=0):
-    state, token, write_lock = library / ".sorta", secrets.token_urlsafe(24), threading.Lock()
+    state, token, write_lock, job_lock = library / ".sorta", secrets.token_urlsafe(24), threading.Lock(), threading.Lock()
 
     job = dict(running=False, done=0, total=0, found=0, error="")
+
+    def update_job(**fields):
+        with job_lock:
+            job.update(fields)
 
     def resort(only):
         db = store.connect(state)
         try:
-            job["found"] = groups.resort(db, only, lambda n, total: job.update(done=n, total=total))
+            found = groups.resort(db, only, lambda n, total: update_job(done=n, total=total))
+            update_job(found=found)
         except (llm.LLMUnavailable, ValueError, OSError) as e:
-            job["error"] = str(e)
+            update_job(error=str(e))
         finally:
             db.close()
-            job["running"] = False
+            update_job(running=False)
 
     def group_page(db):
         used = {r[0]: r[1] for r in db.execute("SELECT category, count(*) FROM files GROUP BY category")}
-        return {"job": job, "groups": [dict(name=g.name, section=g.section, description=g.description, custom=g.custom,
+        with job_lock:
+            job_snapshot = dict(job)
+        return {"job": job_snapshot, "groups": [dict(name=g.name, section=g.section, description=g.description, custom=g.custom,
                                             used=used.get(g.name, 0)) for g in groups.Groups(db).all.values()],
                 "moves": [dict(id=f["id"], title=f["title"], old=f["category"], new=f["proposed"], note=f["proposed_note"],
                                filed=bool(f["library_path"])) for f in groups.proposals(db)]}
@@ -115,20 +129,33 @@ def make_server(library: Path, port=0):
         def handle_request(self, method):
             url = urlsplit(self.path)
             args = {k: v[0] for k, v in parse_qs(url.query).items()}
-            given = self.headers.get("X-Sorta-Token") or args.get("t", "")
             port = self.server.server_address[1]
-            if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}") \
-                    or not secrets.compare_digest(given.encode(), token.encode()):
+            if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+                return self.reply({"error": "Open the link that `sorta review` printed"}, 403)
+            if method == "GET" and url.path == "/favicon.ico":
+                return self.reply(b"", 204, ctype="image/x-icon")
+            given = self.headers.get("X-Sorta-Token") or args.get("t", "")
+            if not secrets.compare_digest(given.encode(), token.encode()):
                 return self.reply({"error": "Open the link that `sorta review` printed"}, 403)
             db = store.connect(state)
             try:
                 if method == "GET":
                     return self.get(db, url.path, args)
-                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except ValueError as e:
+                    raise BadRequest("Invalid Content-Length") from e
+                if length < 0:
+                    raise BadRequest("Invalid Content-Length")
+                if length > MAX_BODY:
+                    raise PayloadTooLarge("Request body is too large")
+                body = json.loads(self.rfile.read(length) or b"{}")
                 if not isinstance(body, dict):
                     raise BadRequest("Expected a JSON object")
                 with write_lock:
                     return self.post(db, url.path, body)
+            except PayloadTooLarge as e:
+                self.reply({"error": str(e)}, 413)
             except (BadRequest, ValueError, ExtractError) as e:
                 self.reply({"error": str(e)}, 400)
             except BrokenPipeError:
@@ -207,8 +234,11 @@ def make_server(library: Path, port=0):
                     raise BadRequest("Unknown items")
                 return self.reply(organize.rename(db, set(ids)))
             if path == "/api/resort":
-                if not job["running"]:
-                    job.update(running=True, done=0, total=0, found=0, error="")
+                with job_lock:
+                    start = not job["running"]
+                    if start:
+                        job.update(running=True, done=0, total=0, found=0, error="")
+                if start:
                     threading.Thread(target=resort, args=(body.get("group") or None,), daemon=True).start()
                 return self.reply(group_page(db))
             if path == "/api/moves":
@@ -249,7 +279,19 @@ def make_server(library: Path, port=0):
                 found = next((p for p in known if p and Path(p).exists()), None)
                 if not found:
                     raise BadRequest("The file is no longer there")
-                subprocess.run(["open", "-R", found], check=False)
+                if sys.platform == "darwin":
+                    cmd = ["open", "-R", found]
+                elif shutil.which("xdg-open"):
+                    cmd = ["xdg-open", str(Path(found).parent)]
+                else:
+                    raise BadRequest("Showing files in a file manager is not supported on this system")
+                proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                try:
+                    _, stderr = proc.communicate(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    return self.reply({"ok": True})
+                if proc.returncode != 0:
+                    raise BadRequest((stderr or "").strip() or "Could not open file manager")
                 return self.reply({"ok": True})
             f = self.file(db, path)
             if f:

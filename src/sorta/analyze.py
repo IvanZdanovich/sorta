@@ -1,5 +1,4 @@
 """Combine extraction, the local LLM and plain checks into title, category, date and tags."""
-import json
 import re
 from datetime import date, datetime
 from pathlib import Path
@@ -42,7 +41,8 @@ LABEL_ROUTES = [
 
 
 def _schema(names):
-    words = lambda n: {"type": "array", "items": {"type": "string"}, "maxItems": n}
+    def words(n):
+        return {"type": "array", "items": {"type": "string"}, "maxItems": n}
     text = {"type": "string"}
     props = {  # generated in this order: describe and identify first, then choose the category
         "summary": text, "type": text, "topics": words(7),

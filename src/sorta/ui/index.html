@@ -35,8 +35,9 @@ label{display:block;margin-top:10px;color:var(--dim);font-size:12px}label>*{disp
 #tags{display:flex;flex-wrap:wrap;gap:5px;margin:4px 0 6px}#tags button{padding:2px 8px;font-size:12px}
 .row{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap}.path{overflow-wrap:anywhere;font-size:12px}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;max-height:200px;overflow:auto;background:var(--bg);padding:8px;border-radius:6px}
-#msg{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:8px 14px;border-radius:6px;max-width:80vw}
+#msg{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:8px 14px;border-radius:6px;max-width:80vw;display:flex;align-items:center;gap:10px}
 #msg:empty{display:none}
+#msg button{padding:2px 8px;background:var(--panel);color:var(--text)}
 .faces{display:flex;flex-wrap:wrap;gap:10px}.faces img{width:84px;height:84px;object-fit:cover;border-radius:6px;display:block}
 .face{padding:2px}.face[aria-pressed=false]{opacity:.3}.ask{width:110px}.ask img{width:110px;height:110px}.ask .row{margin-top:4px}
 .facerow{display:flex;gap:10px;margin:8px 0}.facerow img{width:64px;height:64px;object-fit:cover;border-radius:6px}.facerow .row{margin-top:4px}.facerow input{width:120px}
@@ -61,42 +62,48 @@ dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);bo
 <script>
 const token=new URLSearchParams(location.search).get("t"),$=id=>document.getElementById(id);
 const STATUSES=[["analyzed","To review"],["approved","Approved"],["applied","Filed"],["flagged","Flagged"],["quarantined","Set aside"],["skipped","Skipped"],["pending","Not analyzed"],["error","Failed"],["","Everything"]];
-let status="analyzed",files=[],current=null,seq=0,msgTimer,pane="",drawing=false;
+let status="analyzed",files=[],current=null,seq=0,msgTimer,pane="",drawing=false,dirty=false;
 function el(tag,props={},...kids){const n=Object.assign(document.createElement(tag),props);n.append(...kids.filter(k=>k!=null));return n}
-function say(text){$("msg").textContent=text;clearTimeout(msgTimer);msgTimer=setTimeout(()=>$("msg").textContent="",6000)}
+function say(text,sticky=false){const m=$("msg");clearTimeout(msgTimer);if(!text){m.replaceChildren();return}
+  m.replaceChildren(text,...(sticky?[el("button",{textContent:"Dismiss",onclick:()=>m.replaceChildren()})]:[]));
+  if(!sticky)msgTimer=setTimeout(()=>m.replaceChildren(),6000)}
+function canLeave(){return !dirty||confirm("Discard unsaved edits to this item?")}
 async function api(path,body){
   const r=await fetch(path,{method:body?"POST":"GET",headers:{"X-Sorta-Token":token},body:body&&JSON.stringify(body)});
   const data=await r.json();if(!r.ok)throw new Error(data.error);return data}
-const guard=fn=>async(...a)=>{try{return await fn(...a)}catch(e){say(e.message)}};
+const guard=fn=>async(...a)=>{try{return await fn(...a)}catch(e){say(e.message,true)}};
 const preview=f=>{const none=()=>el("div",{className:"thumb",textContent:f.name.split(".").pop().toUpperCase()});
+  if(f.kind==="document"&&!/\.pdf$/i.test(f.name))return none();
   const i=el("img",{className:"thumb",alt:"",loading:"lazy",src:`/api/files/${f.id}/preview?t=${encodeURIComponent(token)}`});i.onerror=()=>i.replaceWith(none());return i};
 const query=()=>[$("q").value.trim(),status==="flagged"?"status:analyzed issue:any":status&&"status:"+status].filter(Boolean).join(" ");
 async function load(append){
   const mine=++seq,data=await api(`/api/files?order=${$("order").value}&offset=${append?files.length:0}&q=${encodeURIComponent(query())}`);
   if(mine!==seq)return;
-  files=append?files.concat(data.files):data.files;$("total").textContent=`${data.total} item${data.total===1?"":"s"}`;$("more").hidden=files.length>=data.total;draw()}
+  files=append?files.concat(data.files):data.files;$("total").textContent=`${data.total} item${data.total===1?"":"s"}`;$("more").hidden=files.length>=data.total;
+  if(current&&!files.some(f=>f.id===current.id)&&!dirty){current=null;detail()}
+  draw()}
 function draw(){
-  $("grid").replaceChildren(...files.map(f=>{const c=el("button",{className:"card"+(current?.id===f.id?" on":""),onclick:guard(()=>show(f.id))},preview(f),
+  $("grid").replaceChildren(...files.map(f=>{const on=current?.id===f.id,c=el("button",{className:"card"+(on?" on":""),ariaPressed:String(on),onclick:guard(()=>show(f.id))},preview(f),
     el("div",{className:"info"},el("strong",{textContent:f.title||f.name}),el("div",{className:"dim",textContent:[f.date,f.category].filter(Boolean).join(", ")}),
     f.issue?el("div",{className:"dim bad",textContent:f.issue_note}):f.error?el("div",{className:"dim bad",textContent:f.error}):f.confidence==="low"?el("div",{className:"dim bad",textContent:"Low confidence"}):null));return c}));
   if(!files.length)$("grid").append(el("p",{className:"dim",textContent:status==="analyzed"&&!$("q").value?"Nothing left to review.":"Nothing matches."}))}
 async function overview(){
   const o=await api("/api/overview"),all=Object.entries(o.counts).reduce((a,[k,n])=>k==="flagged"?a:a+n,0),nav=[el("h2",{textContent:"Status"})];
   for(const [key,label] of STATUSES){const n=key?o.counts[key]||0:all;if(!n&&["pending","error","skipped","flagged","quarantined"].includes(key))continue;
-    nav.push(el("button",{className:key===status&&!pane?"on":"",onclick:guard(async()=>{status=key;showPeople(false);await refresh()})},el("span",{textContent:label}),el("span",{textContent:n})))}
-  nav.push(el("button",{className:pane==="people"?"on":"",onclick:guard(()=>openPeople())},el("span",{textContent:"People (faces)"}),el("span")),
-    el("button",{className:pane==="groups"?"on":"",onclick:guard(()=>openGroups())},el("span",{textContent:"Groups"}),el("span",{textContent:o.moves?`${o.moves} to move`:""})),
-    el("button",{className:pane==="names"?"on":"",onclick:guard(()=>openNames())},el("span",{textContent:"File names"}),el("span")));
+    const on=key===status&&!pane;nav.push(el("button",{className:on?"on":"",ariaCurrent:on?"page":"",onclick:guard(async()=>{if(!canLeave())return;dirty=false;status=key;showPeople(false);await refresh()})},el("span",{textContent:label}),el("span",{textContent:n})))}
+  nav.push(el("button",{className:pane==="people"?"on":"",ariaCurrent:pane==="people"?"page":"",onclick:guard(()=>openPeople())},el("span",{textContent:"People (faces)"}),el("span")),
+    el("button",{className:pane==="groups"?"on":"",ariaCurrent:pane==="groups"?"page":"",onclick:guard(()=>openGroups())},el("span",{textContent:"Groups"}),el("span",{textContent:o.moves?`${o.moves} to move`:""})),
+    el("button",{className:pane==="names"?"on":"",ariaCurrent:pane==="names"?"page":"",onclick:guard(()=>openNames())},el("span",{textContent:"File names"}),el("span")));
   for(const [facet,items] of Object.entries(o.facets)){if(!items.length)continue;nav.push(el("h2",{textContent:{type:"Type",event:"Event",topic:"Topic",org:"Organization",person:"Person",place:"Place",year:"Year"}[facet]}));
     for(const [name,n] of items.slice(0,12)){const term=`${facet}:${name}`,on=$("q").value.split(/\s+/).includes(term);
-      nav.push(el("button",{className:on?"on":"",title:name,onclick:guard(async()=>{const w=$("q").value.split(/\s+/).filter(Boolean);$("q").value=(on?w.filter(x=>x!==term):[...w,term]).join(" ");await refresh()})},el("span",{textContent:name}),el("span",{textContent:n})))}}
+      nav.push(el("button",{className:on?"on":"",ariaPressed:String(on),title:name,onclick:guard(async()=>{const w=$("q").value.split(/\s+/).filter(Boolean);$("q").value=(on?w.filter(x=>x!==term):[...w,term]).join(" ");await refresh()})},el("span",{textContent:name}),el("span",{textContent:n})))}}
   people.clear();for(const [n] of o.facets.person)people.add(n);
   $("nav").replaceChildren(...nav);$("apply").disabled=!o.counts.approved;$("undo").disabled=!o.undoable;$("confident").disabled=!o.counts.analyzed}
 const refresh=()=>Promise.all([load(),overview()]);
-async function show(id){if(current?.id!==id)drawing=false;current=await api("/api/files/"+id);detail();draw()}
+async function show(id){if(current?.id!==id){if(!canLeave())return;drawing=false}dirty=false;current=await api("/api/files/"+id);detail();draw()}
 function detail(){
   const f=current,box=$("detail");if(!f)return box.replaceChildren(el("p",{className:"dim",textContent:"Select an item to review it."}));
-  const filed=f.status==="applied",field=(name,node)=>{node.id="f-"+name;return node};
+  const filed=f.status==="applied",markDirty=()=>{dirty=true},field=(name,node)=>{node.id="f-"+name;node.addEventListener("input",markDirty);node.addEventListener("change",markDirty);return node};
   const tags=el("div",{id:"tags"},...f.tags.map(t=>el("button",{textContent:t+" ×",title:"Remove tag",onclick:guard(()=>save({tags:readTags().filter(x=>x!==t)}))})));
   const add=el("input",{id:"f-newtag",placeholder:"Add tag, e.g. topic:garden or org:acme",ariaLabel:"Add tag"});
   add.onkeydown=guard(async e=>{if(e.key==="Enter"&&add.value.trim()){await save({tags:[...readTags(),add.value]});$("f-newtag").focus()}});
@@ -127,22 +134,23 @@ async function save(extra){
   const body={title:$("f-title").value,summary:$("f-summary").value,...extra};
   if(["analyzed","approved","skipped"].includes(current.status)&&current.date){body.category=$("f-category").value;body.date=$("f-date").value}
   if(current.status==="applied")body.category=$("f-category").value;
-  current=await api("/api/files/"+current.id,body);detail();await refresh()}
+  current=await api("/api/files/"+current.id,body);dirty=false;detail();await refresh()}
 const decide=guard(async s=>{
-  if(!current||!["analyzed","approved","skipped"].includes(current.status))return;
+  if(!current||!files.some(f=>f.id===current.id)||!["analyzed","approved","skipped"].includes(current.status))return;
   const i=files.findIndex(f=>f.id===current.id),next=files[i+1]||files[i-1];await save({status:s});
-  if(next&&next.id!==current.id)await show(next.id);else if(!files.some(f=>f.id===current.id)){current=null;detail()}});
+  if(next&&next.id!==current?.id&&files.some(f=>f.id===next.id))await show(next.id);else if(current&&!files.some(f=>f.id===current.id)){current=null;detail()}});
 const step=guard(async d=>{const i=files.findIndex(f=>f.id===current?.id),n=files[i<0?0:i+d];if(n){await show(n.id);document.querySelector(".card.on")?.scrollIntoView({block:"nearest"})}});
 document.onkeydown=e=>{if(pane||$("plan").open||e.metaKey||e.ctrlKey||e.altKey||/INPUT|TEXTAREA|SELECT/.test(e.target.tagName))return;
-  const act={a:()=>decide("approved"),s:()=>decide("skipped"),j:()=>step(1),k:()=>step(-1),"/":()=>$("q").focus()}[e.key];if(act){e.preventDefault();act()}};
+  const act={a:()=>decide("approved"),s:()=>decide("skipped"),j:()=>step(1),k:()=>step(-1),"/":()=>$("q").focus()}[e.key.toLowerCase()];if(act){e.preventDefault();act()}};
 $("triage").onclick=guard(async()=>{
-  const plan=await api("/api/triage"),box=$("plan"),close=()=>box.close();
-  box.replaceChildren(el("h3",{textContent:plan.length?`Move ${plan.length} file${plan.length===1?"":"s"} to a folder for checking?`:"Nothing to set aside"}),
+  const plan=await api("/api/triage"),box=$("plan"),close=()=>box.close(),closeBtn=el("button",{textContent:"Close",onclick:close});
+  box.setAttribute("aria-labelledby","plan-title");
+  box.replaceChildren(el("h3",{id:"plan-title",textContent:plan.length?`Move ${plan.length} file${plan.length===1?"":"s"} to a folder for checking?`:"Nothing to set aside"}),
     el("p",{textContent:plan.length?"They leave their current place and wait in “_To Verify” inside the library. Sorta never deletes them; that is up to you. You can undo this.":"No duplicates, damaged or poor files were found."}),
     el("div",{className:"list"},...plan.slice(0,300).map(i=>el("p",{},el("b",{textContent:i.folder+": "}),i.src,el("br"),el("span",{className:"dim",textContent:i.note})))),
     plan.length>300?el("p",{className:"dim",textContent:`and ${plan.length-300} more`}):"",
-    el("div",{className:"row"},...(plan.length?[el("button",{className:"main",textContent:"Move them",onclick:guard(async()=>{close();await batch("/api/triage","moved","set aside for checking")()})})]:[]),el("button",{textContent:"Close",onclick:close})));
-  box.showModal()});
+    el("div",{className:"row"},...(plan.length?[el("button",{className:"main",textContent:"Move them",onclick:guard(async()=>{close();await batch("/api/triage","moved","set aside for checking")()})})]:[]),closeBtn));
+  box.showModal();closeBtn.focus()});
 const crop=(id,props={})=>el("img",{src:`/api/faces/${id}/crop?t=${encodeURIComponent(token)}`,loading:"lazy",alt:"Face",...props});
 function showPeople(name){pane=name||"";$("people").hidden=!pane;$("grid").hidden=$("bar").hidden=!!pane;if(pane)$("more").hidden=true}
 async function openPeople(){showPeople("people");drawPeople(await api("/api/people"));await overview()}
@@ -229,7 +237,10 @@ function drawGroupsLater(){poll=setTimeout(guard(async()=>{if(pane!=="groups")re
 let typing;$("q").oninput=()=>{showPeople(false);clearTimeout(typing);typing=setTimeout(guard(refresh),200)};
 $("order").onchange=guard(()=>load());$("more").onclick=guard(()=>load(true));
 $("confident").onclick=guard(async()=>{const r=await api("/api/approve-confident",{});say(`${r.approved} approved`);await refresh()});
-const batch=(path,key,word)=>guard(async()=>{say("Working…");const r=await api(path,{});say(`${r[key]} ${word}`+(r.errors.length?`, ${r.errors.length} failed: ${r.errors[0][1]}`:""));if(current)await show(current.id);await refresh()});
+const batch=(path,key,word)=>guard(async()=>{say("Working…");const r=await api(path,{});
+  const detailErr=r.errors.map(([name,err])=>`${name}: ${err}`).join("; ");
+  say(`${r[key]} ${word}`+(r.errors.length?`, ${r.errors.length} failed (${detailErr})`:""),r.errors.length>0);
+  if(current)await show(current.id);await refresh()});
 $("apply").onclick=batch("/api/apply","applied","copied into the library");$("undo").onclick=batch("/api/undo","undone","put back as before");
 guard(refresh)();
 </script>
