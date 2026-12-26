@@ -1,11 +1,11 @@
-"""File names built from patterns such as {yyyy}_{mm}_{who|event|shot|place|group}."""
+"""File names built from patterns such as {yyyy}_{mm}_{who|event|shot|place|title|group}."""
 import json
 import re
 
 from . import db as store
 from .taxonomy import EVENTS, SHOTS
 
-DEFAULTS = {"media": "{yyyy}_{mm}_{who|event|shot|place|group}", "document": "{yyyy}_{mm}_{type}_{org|title}"}
+DEFAULTS = {"media": "{yyyy}_{mm}_{who|event|shot|place|title|group}", "document": "{yyyy}_{mm}_{type}_{org|title}"}
 PARTS = {
     "yyyy": "year", "mm": "month", "dd": "day",
     "who": "people in the picture or named in the document",

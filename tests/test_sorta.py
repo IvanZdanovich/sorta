@@ -113,6 +113,16 @@ class AnalyzeTest(Base):
         self.assertEqual(when("photo", Extracted(meta={"captured": "2022:05:06 10:00:00"}), {}), "metadata")
         self.assertEqual(when("photo", Extracted(meta={"captured": "0000:00:00 00:00:00"}), {}), "modified")
 
+    def test_photographed_document_is_dated_by_its_content(self):
+        (self.src / "a.jpg").write_bytes(b"picture")
+        shot = Extracted(text="Receipt 2023-11-05 ACME", meta={"captured": "2024:01:09 09:00:00"})
+        for category, expected in ("Finance/Receipts", ("2023-11-05", "content")), ("Objects", ("2024-01-09", "metadata")):
+            with mock.patch("sorta.analyze.extract", return_value=shot):
+                self.db.execute("UPDATE files SET status='pending'")
+                self.ingest({**ANSWER, "type": "paper", "category": category, "date": "2023-11-05"})
+            f = self.only()
+            self.assertEqual((f["date"], f["date_source"]), expected)
+
     def test_tag_parsing(self):
         self.assertEqual(normalize_tag(" #Żółć & Co. "), "żółć-co")
         self.assertEqual(parse_tag("Org: Big Co"), ("org", "big-co"))
@@ -395,12 +405,11 @@ class NamesTest(Base):
         self.assertEqual(self.stem(self.photo(who, 2)), "2025_07_Anna-Maria_Ben")
         self.assertEqual(self.stem(self.photo([("event", "birthday")], 2)), "2025_07_birthday")
         self.assertEqual(self.stem(self.photo([("topic", "wedding")])), "2025_07_wedding")
-        for people, shot in ((1, "portrait"), (2, "duo"), (5, "group"), (0, "travel")):
+        for people, shot in ((1, "portrait"), (2, "duo"), (5, "group"), (0, "At-the-lake")):
             self.assertEqual(self.stem(self.photo(people=people)), f"2025_07_{shot}")
         self.assertEqual(self.stem(self.photo([("type", "group")], 1)), "2025_07_group")  # a corrected tag wins
         self.assertEqual(self.stem(self.photo([("place", "lake-como")])), "2025_07_lake-como")
-        self.assertEqual(self.stem(self.photo(category="Art & Design")), "2025_07_art-design")
-        self.assertEqual(self.stem(self.photo(category="Other")), "2025_07_At-the-lake")
+        self.assertEqual(self.stem(self.photo(category="Art & Design", title="")), "2025_07_art-design")
         many = self.photo([("person", x) for x in ("a1", "b1", "c1", "d1", "e1", "f1")])
         self.assertEqual(self.stem(many), "2025_07_A1_B1_C1_D1_and_2_more")
 

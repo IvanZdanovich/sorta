@@ -2,6 +2,7 @@
 import argparse
 import importlib.util
 import os
+import shutil
 import sys
 import webbrowser
 from pathlib import Path
@@ -10,6 +11,7 @@ from . import db as store
 from . import faces, groups, llm, names, organize, scan, search
 from .analyze import analyze
 from .extract import ExtractError, MediaHelper, build_helper
+from .native import media
 
 
 def _progress(n, total, f):
@@ -50,6 +52,52 @@ def _report(result, key):
     return 1 if result["errors"] else 0
 
 
+def _under(db, roots: list[Path]) -> set[int]:
+    """Items with an original in one of these files or folders."""
+    roots = [Path(root).expanduser().resolve() for root in roots]
+    return {r["file_id"] for r in db.execute("SELECT path, file_id FROM paths")
+            if any(Path(r["path"]).is_relative_to(root) for root in roots)}
+
+
+def _confirmed(question: str) -> bool:
+    try:
+        return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+    except EOFError:  # not run from a terminal
+        print()
+        return False
+
+
+def _organize(db, library: Path, state: Path, args):
+    """Scan, analyze, show the plan and file it after one confirmation. Only touches items from the given folders."""
+    _scan(db, library, args.paths, auto_folders=not args.no_auto_folders, as_folders=args.folders)
+    _analyze(db, state, not args.no_llm)
+    inside, known = _under(db, args.paths), groups.Groups(db)
+    waiting = [f for f in db.execute("SELECT * FROM files WHERE status IN ('analyzed','approved') ORDER BY date, name, id")
+               if f["id"] in inside]
+    ready = [f for f in waiting if f["status"] == "approved" or not f["issue"] and (args.all or f["confidence"] == "high")]
+    print()
+    for f in ready:
+        print(f"{f['name']}  ->  {organize.target_for(db, f, known)}")
+    if len(waiting) > len(ready):
+        print(f"{len(waiting) - len(ready)} need a look first: sorta review" + ("" if args.all else " (or add --all for the unflagged ones)"))
+    if not ready:
+        print("Nothing to file")
+        return 0
+    verb = "Move" if args.move else "Copy"
+    if args.dry_run:
+        print(f"{len(ready)} would be filed. Nothing was changed")
+        return 0
+    if not args.yes and not _confirmed(f"{verb} {len(ready)} to {library}?"):
+        print("Nothing was filed. Run it again to continue, or add --yes to skip the question")
+        return 0
+    ids = {f["id"] for f in ready}
+    db.executemany("UPDATE files SET status='approved' WHERE id=?", [(i,) for i in ids])
+    db.commit()
+    code = _report(organize.apply(db, library, args.move, ids), "applied")
+    print("Reverse with: sorta undo")
+    return code
+
+
 def _faces(db, library, state, args):
     if args.action == "setup":
         faces.setup()
@@ -79,14 +127,18 @@ def _faces(db, library, state, args):
 
 
 def _doctor():
-    ok = True
-    for label, check in (("Media helper (OCR, video frames)", build_helper), (f"Ollama model {llm.MODEL}", llm.check)):
+    ok, mac = True, sys.platform == "darwin"
+    extraction = ("Media helper (OCR, video frames)", build_helper) if mac else ("Pictures and PDFs", media.check)
+    for label, check in (extraction, (f"Ollama model {llm.MODEL}", llm.check)):
         try:
             check()
             print(f"ok    {label}")
-        except (ExtractError, llm.LLMUnavailable) as e:
+        except (ExtractError, media.Failure, llm.LLMUnavailable) as e:
             ok = False
             print(f"FAIL  {label}: {e}")
+    for label, tools in () if mac else (("Videos", ("ffmpeg", "ffprobe")), ("OCR", ("tesseract",))):
+        missing = [tool for tool in tools if not shutil.which(tool)]
+        print(f"off   {label}: {' and '.join(missing)} not installed" if missing else f"ok    {label}")
     print(f"{'ok  ' if faces.ready() else 'off '}  Face recognition (optional; turn on with: sorta faces setup)")
     return 0 if ok else 1
 
@@ -100,13 +152,20 @@ def parser():
     def add(name, text):
         return sub.add_parser(name, help=text, description=text)
 
-    for name, text in (("scan", "Register files without analyzing them"), ("import", "Scan, then analyze")):
+    for name, text in (
+            ("organize", "Scan, analyze and file a folder in one go, after showing you the plan"),
+            ("scan", "Register files without analyzing them"), ("import", "Scan, then analyze")):
         c = add(name, text)
         c.add_argument("paths", nargs="+", type=Path)
         c.add_argument("--folders", action="store_true", help="treat each direct subfolder as a single folder unit")
         c.add_argument("--no-auto-folders", action="store_true", help="do not auto-detect project/bundle folders")
-        if name == "import":
+        if name != "scan":
             c.add_argument("--no-llm", action="store_true", help="use only OCR and simple rules")
+        if name == "organize":
+            c.add_argument("--all", action="store_true", help="also file what the AI was not highly confident about")
+            c.add_argument("--move", action="store_true", help="move the originals instead of copying them")
+            c.add_argument("--yes", action="store_true", help="file without asking")
+            c.add_argument("--dry-run", action="store_true", help="show the plan and stop")
     c = add("analyze", "Analyze registered files")
     c.add_argument("--no-llm", action="store_true", help="use only OCR and simple rules")
     c.add_argument("--limit", type=int)
@@ -203,6 +262,8 @@ def _dispatch(db, library: Path, state: Path, args):
     elif args.cmd == "import":
         _scan(db, library, args.paths, auto_folders=not args.no_auto_folders, as_folders=args.folders)
         _analyze(db, state, not args.no_llm)
+    elif args.cmd == "organize":
+        return _organize(db, library, state, args)
     elif args.cmd == "analyze":
         if args.redo:
             db.execute("UPDATE files SET status='pending' WHERE status='analyzed'")
