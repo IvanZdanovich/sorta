@@ -23,6 +23,8 @@ FALLBACK_CASES = [
     ("insurance_en", "pol.txt", "Home Insurance Policy\nEffective 2023-07-01", "Insurance", "policy", "2023-07-01"),
     ("health_en", "lab.txt", "Patient Diagnosis Summary\n2024-01-12", "Health", "medical", "2024-01-12"),
     ("travel_en", "flight.txt", "Boarding Pass\nBooking reference XYZ123\n15 Aug 2024", "Travel Documents", "ticket", "2024-08-15"),
+    ("earlier_issue_beats_deadline", "inv.txt", "Invoice issued March 14, 2024\nPayment due: 2024-04-14", "Finance/Invoices", "invoice", "2024-03-14"),
+    ("ambiguous_slash_skipped", "us.txt", "Invoice dated 04/06/2024", "Finance/Invoices", "invoice", ""),
     ("future_date_ignored", "note.txt", "Invoice for 2099-12-31", "Finance/Invoices", "invoice", ""),
 ]
 

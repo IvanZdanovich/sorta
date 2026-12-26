@@ -102,27 +102,36 @@ MONTHS = {
 
 
 def _date_in_text(text: str) -> str:
+    hits: list[tuple[int, str]] = []
     for m in re.finditer(r"(?<!\d)((?:19|20)\d{2})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)", text):
         found = parse_date(f"{m[1]}-{int(m[2]):02d}-{int(m[3]):02d}")
         if found:
-            return found
-    for m in re.finditer(r"(?<!\d)(\d{1,2})[./](\d{1,2})[./]((?:19|20)\d{2})(?!\d)", text):
-        found = parse_date(f"{m[3]}-{int(m[2]):02d}-{int(m[1]):02d}")
+            hits.append((m.start(), found))
+    for m in re.finditer(r"(?<!\d)(\d{1,2})([./])(\d{1,2})\2((?:19|20)\d{2})(?!\d)", text):
+        a, sep, b, year = int(m[1]), m[2], int(m[3]), m[4]
+        if sep == ".":
+            found = parse_date(f"{year}-{b:02d}-{a:02d}")
+        elif a > 12:
+            found = parse_date(f"{year}-{b:02d}-{a:02d}")
+        elif b > 12:
+            found = parse_date(f"{year}-{a:02d}-{b:02d}")
+        else:
+            found = ""  # ambiguous slash date (MM/DD vs DD/MM): avoid guessing wrong
         if found:
-            return found
+            hits.append((m.start(), found))
     for m in re.finditer(r"(?i)\b(\d{1,2})\s+([a-z]{3,9})\.?\s+((?:19|20)\d{2})\b", text):
         month = MONTHS.get(m[2].lower())
         if month:
             found = parse_date(f"{m[3]}-{month:02d}-{int(m[1]):02d}")
             if found:
-                return found
+                hits.append((m.start(), found))
     for m in re.finditer(r"(?i)\b([a-z]{3,9})\.?\s+(\d{1,2}),?\s+((?:19|20)\d{2})\b", text):
         month = MONTHS.get(m[1].lower())
         if month:
             found = parse_date(f"{m[3]}-{month:02d}-{int(m[2]):02d}")
             if found:
-                return found
-    return ""
+                hits.append((m.start(), found))
+    return min(hits, key=lambda item: item[0])[1] if hits else ""
 
 
 def fallback(kind, extracted: Extracted, name) -> dict:
