@@ -342,32 +342,42 @@ def set_aside_list(db) -> list[dict]:
         "SELECT o.id, o.file_id, o.action, o.src, o.dst, f.title, f.name, f.issue_note "
         "FROM ops o JOIN files f ON f.id=o.file_id "
         "WHERE o.undone=0 AND o.action IN ('issue','duplicate') "
-        "AND o.id=(SELECT max(id) FROM ops WHERE dst=o.dst AND undone=0) "
         "ORDER BY o.id DESC"
     ).fetchall()
-    return [
-        dict(
-            op_id=r["id"],
-            file_id=r["file_id"],
-            action=r["action"],
-            title=r["title"] or r["name"],
-            src=r["src"],
-            dst=r["dst"],
-            reason=r["issue_note"] if r["action"] == "issue" else "Identical copy exists",
+    seen_dst: set[str] = set()
+    items = []
+    for r in rows:
+        if r["dst"] in seen_dst:
+            continue
+        seen_dst.add(r["dst"])
+        items.append(
+            dict(
+                op_id=r["id"],
+                file_id=r["file_id"],
+                action=r["action"],
+                title=r["title"] or r["name"],
+                src=r["src"],
+                dst=r["dst"],
+                reason=r["issue_note"] if r["action"] == "issue" else "Identical copy exists",
+            )
         )
-        for r in rows
-    ]
+    return items
 
 
 def put_back_op(db, library: Path, op_id: int) -> dict:
     """Return one specific set-aside physical file (issue or duplicate) to its original path."""
     recover(db)
     op = db.execute(
-        "SELECT * FROM ops WHERE id=? AND undone=0 AND action IN ('issue','duplicate') "
-        "AND id=(SELECT max(id) FROM ops WHERE dst=ops.dst AND undone=0)",
+        "SELECT * FROM ops WHERE id=? AND undone=0 AND action IN ('issue','duplicate')",
         (op_id,),
     ).fetchone()
     if not op:
+        return dict(undone=0, errors=[])
+    newer = db.execute(
+        "SELECT 1 FROM ops WHERE dst=? AND undone=0 AND id>?",
+        (op["dst"], op["id"]),
+    ).fetchone()
+    if newer:
         return dict(undone=0, errors=[])
     result = _reverse_all(db, library, [op])
     if result["undone"] and op["action"] == "issue":

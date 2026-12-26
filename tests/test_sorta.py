@@ -644,9 +644,14 @@ class ServerTest(Base):
         self.assertEqual(code, 200)
         self.assertEqual({i["action"] for i in items}, {"issue", "duplicate"})
         dup_item = next(i for i in items if i["action"] == "duplicate")
+        issue_item = next(i for i in items if i["action"] == "issue")
         self.assertEqual(self.call(f"/api/quarantined/{dup_item['op_id']}/put-back", {})[1]["undone"], 1)
         self.assertTrue(dup.exists() and not bad.exists())
         self.assertEqual(self.call("/api/overview")[1]["set_aside"], 1)
+        # Also verify the older/other listed set-aside op can be restored independently
+        self.assertEqual(self.call(f"/api/quarantined/{issue_item['op_id']}/put-back", {})[1]["undone"], 1)
+        self.assertTrue(bad.exists())
+        self.assertEqual(self.call("/api/overview")[1]["set_aside"], 0)
 
 
 class ExtractSecurityTest(Base):
