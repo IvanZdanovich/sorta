@@ -1,11 +1,11 @@
 # Sorta
 
-Reviews, sorts, tags and searches your documents, photos and videos with AI that runs on your Mac.
+Reviews, sorts, tags and searches your documents, photos and videos with AI that runs on your own computer.
 File contents are only sent to the local Ollama server.
 
 ## Setup
 
-Needs macOS, Python 3.11+, the Xcode command line tools and [Ollama](https://ollama.com).
+Needs Python 3.11+ and [Ollama](https://ollama.com). On macOS also the Xcode command line tools:
 
 ```sh
 ollama pull gemma4:e4b
@@ -13,7 +13,27 @@ uv tool install .
 sorta doctor
 ```
 
+On Linux, pictures and PDFs need the `media` extra, videos need ffmpeg, and OCR needs Tesseract with your languages:
+
+```sh
+sudo apt install ffmpeg tesseract-ocr tesseract-ocr-deu
+uv tool install ".[media]"
+sorta doctor                         # shows what is missing
+```
+
 ## Use
+
+In one go, for a folder you want sorted:
+
+```sh
+sorta organize ~/Downloads           # analyze, show the plan, ask, then file copies
+```
+
+It files only what the AI is highly confident about and says how many items need a look. `--all` includes the less
+certain ones but never flagged files, `--dry-run` stops after the plan, `--yes` skips the question and `--move` moves the
+originals. Only items from the folders you name are filed.
+
+Step by step, with a review in between:
 
 ```sh
 sorta import ~/Downloads ~/Desktop   # find, analyze and tag (sources are only read)
@@ -57,7 +77,7 @@ Files are named by pattern when they are filed, so they sort well in Finder:
 
 | | Default pattern | Examples |
 | --- | --- | --- |
-| Photos, videos | `{yyyy}_{mm}_{who\|event\|shot\|place\|group}` | `2025_07_Anna_Ben`, `2025_07_birthday`, `2025_07_duo`, `2025_07_portrait_02` |
+| Photos, videos | `{yyyy}_{mm}_{who\|event\|shot\|place\|title\|group}` | `2025_07_Anna_Ben`, `2025_07_birthday`, `2025_07_portrait_02`, `2025_07_Zebra-in-dry-grass` |
 | Documents | `{yyyy}_{mm}_{type}_{org\|title}` | `2024_03_invoice_city-power` |
 
 `{a|b}` uses the first part that is known. Equal names are numbered in order of time. Change the patterns and see examples
@@ -117,20 +137,40 @@ Names become `person:` tags. Faces are stored only in the library's `.sorta` fol
 
 ## Library
 
+There is one level of folders. Everything else is in the file name, the tags and the search index.
+
 ```
 ~/Sorta/
-  Documents/Finance/Invoices/2024/2024_03_invoice_city-power.pdf
-  Photos/2025/2025-07/Travel/2025_07_Anna_Ben.heic
-  Videos/2025/2025-07/Events/...
-  .sorta/            catalogue, search index and previews
+  Finance - Invoices/2024_03_invoice_city-power.pdf
+  Travel/2025_07_Anna_Ben.heic
+  Work/2024-02-01 Weather Station/     a folder kept whole
+  _To Review/                          filed, but the AI could not tell what it is
+  _To Verify/                          set aside: damaged, poor or duplicate
+  .sorta/                              catalogue, search index and previews
 ```
 
-A photo of a receipt or letter goes to `Documents`. Use another folder with `--library` or `$SORTA_LIBRARY`.
+`sorta layout year` makes one folder per year instead (`2024/2024_03_invoice_city-power.pdf`), `sorta layout category`
+goes back, and `sorta layout` shows the current choice. It applies to what you file from then on; filed items stay
+where they are.
+
+Give an item in `_To Review` a group in its details and it moves to that folder. A photo of a receipt or letter goes to
+the document group and is dated by what is written on it. Use another library with `--library` or `$SORTA_LIBRARY`.
+
+## Folders that belong together
+
+Some folders only make sense whole. Sorta treats a subfolder as one item, and copies or moves it with everything in it, if it
+
+- contains a project file such as `.git`, `package.json`, `pyproject.toml` or `Makefile`,
+- mixes files Sorta can read with files it cannot, such as an invoice next to a `.psd`, or
+- contains an empty file named `.sorta-keep`, which you can add yourself.
+
+**Split into files** in the review page takes such an item apart. `--no-auto-folders` turns the detection off for a scan,
+and `--folders` keeps every direct subfolder whole. Folders do not get Finder tags.
 
 ## Tags and search
 
-Tags have a facet: `type`, `event`, `topic`, `org`, `person`, `place`, `year`. They are also written as Finder tags on
-filed items, so Finder can use them. Search covers titles, tags, summaries, synonyms and text inside files.
+Tags have a facet: `type`, `event`, `topic`, `org`, `person`, `place`, `year`. On macOS they are also written as Finder tags on
+filed files, so Finder can use them. Search covers titles, tags, summaries, synonyms and text inside files.
 
 | Query | Finds |
 | --- | --- |
@@ -145,6 +185,7 @@ filed items, so Finder can use them. Search covers titles, tags, summaries, syno
 ## How it decides
 
 1. Apple Vision, PDFKit and AVFoundation extract text (with OCR), scene labels, dates and four video frames.
+   On Linux, Pillow, PDFium, Tesseract and ffmpeg do this, without scene labels.
 2. A local vision model writes the title, summary, category and tags.
 3. Plain code checks the answer: names must occur in the content, dates must be plausible, and clear types
    such as invoice or receipt set the folder. Items that needed correction, or have only a file date, are never "high" confidence.
@@ -152,6 +193,9 @@ filed items, so Finder can use them. Search covers titles, tags, summaries, syno
 Change the model with `$SORTA_MODEL`.
 
 ## Limits
+
+On Linux people are not counted, so photos get no portrait, duo or group; old `.doc` and `.rtf` files are filed by name
+and date only; and there are no Finder tags.
 
 Speech in videos is not transcribed, and GPS positions are stored but not turned into
 place names. Files that exist only in iCloud are skipped, as is anything inside a Photos library.
@@ -162,4 +206,10 @@ Quality checks are careful guesses: light blur and motion blur in one direction 
 
 ```sh
 PYTHONPATH=src python3 -m unittest discover -s tests
+SORTA_LIVE_EVAL=1 PYTHONPATH=src python3 -m unittest tests.test_live tests.test_evals   # Mac with Ollama, under a minute
 ```
+
+The live test makes invented documents, photos and a video, sorts them with the real model, checks the Finder tags as
+macOS reads them, and undoes everything. Run it after changing the prompt, the model or the Swift helper.
+
+What comes next is in [docs/roadmap.md](docs/roadmap.md).

@@ -274,7 +274,9 @@ def analyze_one(db, f, state: Path, helper: MediaHelper, use_llm=True, engine=No
             note = str(e)
     for extra in ex.images[1:]:
         extra.unlink(missing_ok=True)  # only the first preview is kept
-    day, source = choose_date(dominant_kind, ex, answer, f["name"], f["mtime"])
+    # A photographed receipt or letter is filed by its own date, not by when the picture was taken.
+    dated_as = "document" if groups.is_document(answer["category"]) else dominant_kind
+    day, source = choose_date(dated_as, ex, answer, f["name"], f["mtime"])
     answer = cross_check(allowed, answer, source, groups.is_custom(answer["category"]))
     tags = build_tags(answer, ex, f, day, groups.is_document(answer["category"]))
     if f["kind"] == "folder":

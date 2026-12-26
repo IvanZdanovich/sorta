@@ -178,12 +178,15 @@ def recover(db):
     db.commit()
 
 
-def apply(db, library: Path, move=False) -> dict:
+def apply(db, library: Path, move=False, ids=None) -> dict:
+    """File approved items: all of them, or only those in `ids`."""
     recover(db)
     batch = uuid.uuid4().hex
     result, groups = dict(applied=0, errors=[]), Groups(db)
     for f in db.execute("SELECT * FROM files WHERE status='approved' ORDER BY "
                         "date, json_extract(meta,'$.captured'), name, id").fetchall():  # so numbers follow time
+        if ids is not None and f["id"] not in ids:
+            continue
         try:
             src = next(iter(sources(db, f["id"])), None)
             if src is None:

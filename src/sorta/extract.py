@@ -5,6 +5,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import zipfile
 import zlib
@@ -14,6 +15,7 @@ from xml.etree import ElementTree
 from xml.parsers import expat
 
 SOURCE = Path(__file__).parent / "native" / "sorta-media.swift"
+PORTABLE = Path(__file__).parent / "native" / "media.py"
 CACHE = Path.home() / "Library" / "Caches" / "sorta"
 MAX_TEXT = 200_000
 MAX_XML = 50_000_000  # refuse to unpack absurdly large office parts
@@ -55,16 +57,24 @@ def build_helper() -> Path:
     return binary
 
 
+def helper_command() -> list[str]:
+    """Apple's frameworks on a Mac, otherwise Pillow, PDFium, ffmpeg and Tesseract. Both speak the same protocol."""
+    if sys.platform == "darwin":
+        return [str(build_helper())]
+    return [sys.executable, "-P", str(PORTABLE)]  # -P: modules next to the script must not shadow others
+
+
 class MediaHelper:
     """Keeps one helper process alive so Vision models load only once."""
 
-    def __init__(self):
+    def __init__(self, command=None):
+        self.command = command
         self.proc = None
 
     def ask(self, mode: str, path: Path, prefix: Path, timeout=180) -> Extracted:
         if self.proc is None or self.proc.poll() is not None:
             self.close()
-            self.proc = subprocess.Popen([str(build_helper())], stdin=subprocess.PIPE,
+            self.proc = subprocess.Popen(self.command or helper_command(), stdin=subprocess.PIPE,
                                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         prefix.parent.mkdir(parents=True, exist_ok=True)
         timer = threading.Timer(timeout, self.proc.kill)
