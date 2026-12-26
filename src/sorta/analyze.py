@@ -202,7 +202,7 @@ def normalize_tag_text(text) -> str:
 def _extract_folder(db, f, folder: Path, prefix: Path, helper: MediaHelper) -> tuple[Extracted, str]:
     """Summarize a folder from its file tree and up to 4 representative supported files."""
     entries = store.get_folder_entries(db, f["id"])
-    relpaths = [rel for rel, _, _ in entries]
+    relpaths = [rel for rel, size, _ in entries if size >= 0]
     kind_counts = {"document": 0, "photo": 0, "video": 0}
     sample_candidates: list[tuple[int, str, str]] = []
     for rel in relpaths:
@@ -213,13 +213,16 @@ def _extract_folder(db, f, folder: Path, prefix: Path, helper: MediaHelper) -> t
             priority = 0 if Path(rel).name.lower().startswith("readme") else (1 if k == "document" else 2)
             sample_candidates.append((priority, rel, k))
     sample_candidates.sort()
-    snippets: list[str] = [f"Folder with {len(entries)} files:\n" + "\n".join(relpaths[:40])]
+    snippets: list[str] = [f"Folder with {len(relpaths)} files:\n" + "\n".join(relpaths[:40])]
     images: list[Path] = []
     labels: list[str] = []
-    meta: dict = {"files": len(entries), "total_bytes": f["size"]}
+    meta: dict = {"files": len(relpaths), "total_bytes": f["size"]}
     for idx, (_prio, rel, k) in enumerate(sample_candidates[:4]):
+        target_path = folder / rel
+        if target_path.is_symlink():
+            continue
         try:
-            sub_ex = extract(folder / rel, k, Path(f"{prefix}-f{idx}"), helper)
+            sub_ex = extract(target_path, k, Path(f"{prefix}-f{idx}"), helper)
             if sub_ex.text:
                 snippets.append(f"[{rel}]\n{sub_ex.text[:1500]}")
             if sub_ex.images:
