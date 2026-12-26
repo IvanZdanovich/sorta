@@ -384,10 +384,14 @@ def split_folder(db, file_id: int, library: Path) -> dict:
         raise ValueError("Only folder items can be split")
     if f["library_path"]:
         raise ValueError("Undo filing this folder before splitting it")
+    if db.execute("SELECT 1 FROM ops WHERE file_id=? AND undone=0", (file_id,)).fetchone():
+        raise ValueError("Undo or put back set-aside copies of this folder before splitting it")
     src = next(iter(sources(db, file_id)), None)
     if src is None:
         raise OSError("The source folder is no longer there")
-    store.delete_file(db, file_id)
+    _forget_path(db, src)
+    if not db.execute("SELECT 1 FROM paths WHERE file_id=?", (file_id,)).fetchone():
+        store.delete_file(db, file_id)
     db.commit()
     return scanner.scan(db, [src], library, auto_folders=False, as_folders=False)
 
