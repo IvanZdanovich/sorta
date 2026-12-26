@@ -155,7 +155,7 @@ def _register_folder(db, folder: Path) -> str:
     ).fetchall():
         db.execute("DELETE FROM paths WHERE path=?", (child["path"],))
         old_child = store.get(db, child["file_id"])
-        if old_child and not old_child["library_path"] and old_child["status"] != "quarantined":
+        if old_child and old_child["status"] == "pending" and not old_child["library_path"]:
             has_other = db.execute("SELECT 1 FROM paths WHERE file_id=?", (old_child["id"],)).fetchone()
             has_ops = db.execute("SELECT 1 FROM ops WHERE file_id=? AND undone=0", (old_child["id"],)).fetchone()
             if not has_other and not has_ops:
