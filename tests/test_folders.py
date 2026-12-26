@@ -62,18 +62,18 @@ class FolderSupportTest(unittest.TestCase):
 
         inv_dir = Path(store.get(self.db, rows["acme_invoice_pack"]["id"])["library_path"])
         tool_dir = Path(store.get(self.db, rows["my_tool"]["id"])["library_path"])
-        # Confident/categorized folder filed in structured tree with companion file intact
-        self.assertIn("/Documents/Finance/Invoices/2024/", str(inv_dir))
+        # Confident/categorized folder filed in 1-level flat category folder with companion file intact
+        self.assertEqual(inv_dir.parent, self.lib / "Finance - Invoices")
         self.assertEqual((inv_dir / "assets/logo.psd").read_text(), "binary-psd-companion")
         # Unclear folder kept in dedicated _To Review folder
-        self.assertIn(f"/{organize.TO_REVIEW}/", str(tool_dir))
+        self.assertEqual(tool_dir.parent, self.lib / organize.TO_REVIEW)
         self.assertEqual((tool_dir / "src/app.py").read_text(), "print('hi')\n")
 
-        # Regrouping unclear folder out of _To Review moves it into the chosen structured folder
+        # Regrouping unclear folder out of _To Review moves it into the chosen flat category folder
         reg = organize.regroup(self.db, self.lib, {rows["my_tool"]["id"]: "Work"})
         self.assertEqual(reg["moved"], 1)
         moved_dir = Path(store.get(self.db, rows["my_tool"]["id"])["library_path"])
-        self.assertIn("/Documents/Work/", str(moved_dir))
+        self.assertEqual(moved_dir.parent, self.lib / "Work")
         self.assertTrue((moved_dir / "src/app.py").is_file())
 
         # Undo regroup restores to _To Review, then undo apply restores to analyzed
@@ -167,6 +167,56 @@ class FolderSupportTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM files WHERE kind='document'").fetchone()[0], 1)
         scan.scan(self.db, [self.src], self.lib, as_folders=True)
         self.assertEqual(self.db.execute("SELECT count(*) FROM files WHERE kind='document'").fetchone()[0], 0)
+
+    def test_flat_layout_year_axis_and_unclear_loose_files_to_review(self):
+        # Clear invoice file + unclear loose file + clear folder
+        (self.src / "inv.txt").write_text("Acme Corp Invoice #12\nDate: 2024-03-14\nTotal: $50")
+        (self.src / "mystery.txt").write_text("Random uncategorized note from 2024-05-01")
+        self._make_folder("acme_pack", {
+            "invoice.txt": "Acme Corp Invoice #99\nDate: 2024-03-14\nTotal: $99",
+            "raw.psd": "companion",
+        })
+        scan.scan(self.db, [self.src], self.lib)
+        analyze.analyze(self.db, self.lib / ".sorta", use_llm=False)
+
+        # Default axis is 'category' (1-level flat)
+        self.assertEqual(organize.layout(self.db), "category")
+        groups = organize.Groups(self.db)
+        rows = {r["name"]: r for r in self.db.execute("SELECT * FROM files").fetchall()}
+        self.assertEqual(organize.target_for(self.db, rows["inv.txt"], groups).parts[0], "Finance - Invoices")
+        self.assertEqual(len(organize.target_for(self.db, rows["inv.txt"], groups).parts), 2)
+        # Unclear loose file routes to _To Review
+        self.assertEqual(organize.target_for(self.db, rows["mystery.txt"], groups).parts[0], organize.TO_REVIEW)
+
+        # Switch flat axis to 'year' via CLI -> 1-level year folder with category encoded in filename/folder name
+        self.assertEqual(cli.main(["--library", str(self.lib), "layout", "year"]), 0)
+        self.assertEqual(organize.layout(self.db), "year")
+        inv_target = organize.target_for(self.db, rows["inv.txt"], groups)
+        pack_target = organize.target_for(self.db, rows["acme_pack"], groups)
+        self.assertEqual(inv_target.parts[0], "2024")
+        self.assertEqual(len(inv_target.parts), 2)
+        self.assertIn("Invoices", inv_target.name)
+        self.assertEqual(pack_target.parts[0], "2024")
+        self.assertEqual(len(pack_target.parts), 2)
+        self.assertIn("Finance - Invoices", pack_target.name)
+        # Unclear loose file still stays in _To Review under year axis
+        self.assertEqual(organize.target_for(self.db, rows["mystery.txt"], groups).parts[0], organize.TO_REVIEW)
+
+        # Same-year regroup journals category change so undo restores the old category
+        self.db.execute("UPDATE files SET status='approved' WHERE id=?", (rows["inv.txt"]["id"],))
+        self.db.commit()
+        self.assertEqual(organize.apply(self.db, self.lib, move=False)["applied"], 1)
+        self.assertEqual(organize.regroup(self.db, self.lib, {rows["inv.txt"]["id"]: "Work"})["moved"], 1)
+        self.assertEqual(store.get(self.db, rows["inv.txt"]["id"])["category"], "Work")
+        self.assertEqual(organize.undo(self.db, self.lib)["undone"], 1)
+        self.assertEqual(store.get(self.db, rows["inv.txt"]["id"])["category"], "Finance/Invoices")
+
+        # Reserved names and flat-folder clashes are rejected when saving custom groups
+        from sorta import groups as grp
+        with self.assertRaises(ValueError):
+            grp.save(self.db, "_To Verify", "should be rejected")
+        with self.assertRaises(ValueError):
+            grp.save(self.db, "Finance - Invoices", "clashes with Finance/Invoices")
 
 
 if __name__ == "__main__":

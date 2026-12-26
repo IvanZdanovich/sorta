@@ -134,7 +134,7 @@ class OrganizeTest(Base):
         self.ingest()
         self.approve()
         self.assertEqual(organize.apply(self.db, self.lib), {"applied": 1, "errors": []})
-        dst = self.lib / "Documents/Finance/Invoices/2024/2024_03_invoice_acme-gmbh.txt"
+        dst = self.lib / "Finance - Invoices/2024_03_invoice_acme-gmbh.txt"
         self.assertTrue(dst.exists() and src.exists())
         if sys.platform == "darwin":
             self.assertIn("invoice", finder.read(dst))
@@ -157,7 +157,7 @@ class OrganizeTest(Base):
         self.ingest()
         self.approve()
         self.assertEqual(organize.apply(self.db, self.lib)["applied"], 2)
-        self.assertEqual(len(list((self.lib / "Documents").rglob("*.txt"))), 2)
+        self.assertEqual(len(list(self.lib.rglob("*.txt"))), 2)
 
     def test_changed_source_is_refused(self):
         src = self.put("a.txt")
@@ -167,7 +167,7 @@ class OrganizeTest(Base):
         result = organize.apply(self.db, self.lib, move=True)
         self.assertEqual((result["applied"], len(result["errors"])), (0, 1))
         self.assertEqual(src.read_text(), "different")
-        self.assertEqual(list((self.lib / "Documents").rglob("*.t*")), [])
+        self.assertEqual([p for p in self.lib.rglob("*.t*") if ".sorta" not in p.parts], [])
 
     def test_undo_keeps_edited_copy(self):
         self.put("a.txt")
@@ -345,7 +345,7 @@ class GroupsTest(Base):
         choices = {f["id"]: f["proposed"] for f in grouping.proposals(self.db)}
         self.assertEqual(organize.regroup(self.db, self.lib, choices), {"moved": 2, "errors": []})
         now = Path(store.get(self.db, 1)["library_path"])
-        self.assertEqual((now.parts[-3], first.exists(), now.read_text()), ("Hosting", False, INVOICE))
+        self.assertEqual((now.parts[-2], first.exists(), now.read_text()), ("Hosting", False, INVOICE))
         self.assertEqual(self.resort("Hosting", only="Hosting")[0], 0)
         with self.assertRaises(ValueError):
             grouping.remove(self.db, "Hosting")
@@ -433,7 +433,7 @@ class NamesTest(Base):
         self.approve()
         organize.apply(self.db, self.lib)
         def listing():
-            return sorted(p.name for p in (self.lib / "Documents").rglob("*.txt"))
+            return sorted(p.name for p in self.lib.rglob("*.txt"))
         before = ["2024_03_invoice_acme-gmbh.txt", "2024_03_invoice_acme-gmbh_02.txt", "2024_03_invoice_acme-gmbh_03.txt"]
         self.assertEqual((listing(), organize.rename_plan(self.db)), (before, []))
         names.save_pattern(self.db, "document", "{yyyy}_{mm}_{title}")
@@ -597,9 +597,9 @@ class ServerTest(Base):
         self.assertEqual(self.call("/api/apply", {})[1]["applied"], 1)
         self.assertEqual(self.call("/api/files/1", {"date": "2020-01-01"})[0], 400)
         code, f = self.call("/api/files/1", {"category": "Health", "title": "Renamed"})
-        self.assertIn("/Documents/Health/2024/", f["target"])
+        self.assertIn("/Health/", f["target"])
         self.assertEqual(self.call("/api/undo", {})[1]["undone"], 1)
-        self.assertIn("/Finance/Invoices/", self.call("/api/files/1")[1]["target"])
+        self.assertIn("Finance - Invoices/", self.call("/api/files/1")[1]["target"])
         self.assertEqual(self.call("/api/files/1", {"status": "approved"})[0], 400)
         self.assertEqual(self.call("/api/undo", {})[1]["undone"], 1)
 

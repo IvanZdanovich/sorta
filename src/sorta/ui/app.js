@@ -255,6 +255,9 @@ function markable(f){
 async function openNames(){showPeople("names");drawNames(await api("/api/names"));await overview()}
 function drawNames(p){
   const rename=guard(async ids=>{const r=await api("/api/rename",{ids});say(r.errors.length?r.errors[0][1]:`${r.renamed} renamed. Undo last restores the old names`,r.errors.length>0);await openNames()});
+  const axisSel=el("select",{id:"layout-axis",ariaLabel:"Flat folder axis"},
+    ...p.layouts.map(a=>el("option",{value:a,textContent:a==="category"?"Category (1 flat folder per category)":"Year (1 flat folder per year)",selected:a===p.layout})));
+  const saveAxis=guard(async()=>{drawNames(await api("/api/layout",{layout:axisSel.value}));if(current)await show(current.id);say(`Flat folder axis set to ${axisSel.value}`)});
   const editor=(section,label)=>{
     const i=el("input",{id:"p-"+section,value:p.patterns[section],spellcheck:false});
     const keep=guard(async pattern=>{drawNames(await api("/api/names",{section,pattern}));say("Pattern saved")});
@@ -262,7 +265,11 @@ function drawNames(p){
     const samples=p.sample[section].length?p.sample[section].map(([a,b])=>el("p",{className:"path"},el("span",{className:"dim",textContent:a+" → "}),b)):[el("p",{className:"dim",textContent:"No analyzed items in this section yet for a sample."})];
     return el("div",{className:"group"},el("label",{textContent:label},i),el("div",{className:"row"},el("button",{type:"button",className:"main",textContent:"Save pattern",onclick:()=>keep(i.value)}),el("button",{type:"button",textContent:"Use default",onclick:()=>keep("")})),...samples);
   };
-  $("people").replaceChildren(el("h3",{textContent:"File names"}),el("p",{className:"dim",textContent:"Files get these names when they are filed. {a|b} uses the first one that is known. Equal names get a number: _02, _03."}),
+  $("people").replaceChildren(
+    el("h3",{textContent:"Flat folder structure"}),
+    el("p",{className:"dim",textContent:"Items are filed into one flat folder level by this parameter; all other data stays in the name and metadata. Unclear items go to _To Review."}),
+    el("div",{className:"group"},el("label",{textContent:"Top-level folder parameter"},axisSel),el("div",{className:"row"},el("button",{type:"button",className:"main",textContent:"Save folder parameter",onclick:saveAxis}))),
+    el("h3",{textContent:"File names"}),el("p",{className:"dim",textContent:"Files get these names when they are filed. {a|b} uses the first one that is known. Equal names get a number: _02, _03."}),
     editor("media","Photos and videos"),editor("document","Documents"),
     el("details",{},el("summary",{textContent:"Parts you can use"}),...Object.entries(p.parts).map(([k,v])=>el("div",{},el("code",{textContent:`{${k}}`}),"  "+v))),
     el("h3",{textContent:"Already filed"}),el("p",{className:"dim",textContent:p.renames.length?"These do not follow the patterns yet. Nothing is renamed until you choose it.":"All filed items follow the patterns."}),
