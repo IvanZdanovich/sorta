@@ -15,11 +15,9 @@ video formats other than H.264.
 
 ## 1. Measure sorting quality
 
-Eight files show that the parts work together, not how often the model is right.
+`evals/` holds 119 labelled cases. With `gemma4:e4b`, 117 land in the right group and none of the 75 marked "high"
+confidence is wrong ([results and their limits](../evals/README.md)). They are invented and tidier than real files, so:
 
-- **Labelled evaluation set.** About 100 invented or freely licensed files over all groups, in English, German and
-  Polish, scored for group, date and confidence. *Done when* one command prints accuracy per group and how often
-  "high" confidence is wrong. `organize` files those without review, so that second number matters most.
 - **Trial on a real folder.** Copy mode, a few hundred files, noting each correction. *Done when* the corrections are
   sorted by cause and the frequent causes are in the evaluation set.
 

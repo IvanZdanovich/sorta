@@ -212,4 +212,5 @@ SORTA_LIVE_EVAL=1 PYTHONPATH=src python3 -m unittest tests.test_live tests.test_
 The live test makes invented documents, photos and a video, sorts them with the real model, checks the Finder tags as
 macOS reads them, and undoes everything. Run it after changing the prompt, the model or the Swift helper.
 
+How often the model sorts correctly is measured in [evals](evals/README.md).
 What comes next is in [docs/roadmap.md](docs/roadmap.md).
