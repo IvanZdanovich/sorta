@@ -16,15 +16,53 @@ def cut_short(path) -> bool:
     ext = path.suffix.lower()
     if ext not in (".jpg", ".jpeg", ".png"):
         return False
-    data = path.read_bytes()
-    if data[:8] == b"\x89PNG\r\n\x1a\n":
-        return b"IEND" not in data
-    if data[:2] != b"\xff\xd8":
-        return False
-    i = 2
-    while i + 4 <= len(data) and data[i] == 0xFF and data[i + 1] != 0xDA:  # skip headers and thumbnails
-        i += 1 if data[i + 1] == 0xFF else 2 + int.from_bytes(data[i + 2:i + 4], "big")
-    return data.find(b"\xff\xd9", i) < 0
+    with open(path, "rb") as fh:
+        head = fh.read(8)
+        if head == b"\x89PNG\r\n\x1a\n":
+            while True:
+                hdr = fh.read(8)
+                if len(hdr) < 8:
+                    return True
+                length = int.from_bytes(hdr[:4], "big")
+                if hdr[4:8] == b"IEND":
+                    return False
+                fh.seek(length + 4, 1)
+        if head[:2] != b"\xff\xd8":
+            return False
+        fh.seek(2)
+        while True:
+            b = fh.read(1)
+            if not b:
+                return True
+            if b != b"\xff":
+                fh.seek(-1, 1)
+                break
+            marker = fh.read(1)
+            while marker == b"\xff":
+                marker = fh.read(1)
+            if not marker:
+                return True
+            if marker == b"\xd9":
+                return False
+            if marker == b"\xda":
+                break
+            if marker in (b"\x01", b"\xd0", b"\xd1", b"\xd2", b"\xd3", b"\xd4", b"\xd5", b"\xd6", b"\xd7"):
+                continue
+            seg_len_bytes = fh.read(2)
+            if len(seg_len_bytes) < 2:
+                return True
+            seg_len = int.from_bytes(seg_len_bytes, "big")
+            if seg_len < 2:
+                return True
+            fh.seek(seg_len - 2, 1)
+        tail = b""
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                return True
+            if b"\xff\xd9" in tail + chunk:
+                return False
+            tail = chunk[-1:]
 
 
 def low_quality(kind, category, meta, is_document=False) -> str:

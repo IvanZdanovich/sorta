@@ -682,6 +682,29 @@ class ExtractSecurityTest(Base):
         eng.cv2 = mock.Mock(imread=mock.Mock(return_value=None))
         self.assertIsNone(eng.find_in_box(Path("/nonexistent.jpg"), [0.1, 0.1, 0.5, 0.5]))
 
+    def test_streaming_cut_short_png_and_jpeg(self):
+        def put_bytes(name: str, data: bytes) -> Path:
+            p = self.src / name
+            p.write_bytes(data)
+            return p
+
+        self.assertTrue(quality.cut_short(put_bytes("cut.png", b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x04IHDRabcd1234")))
+        self.assertFalse(quality.cut_short(put_bytes("ok.png", b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x00IEND\xaeB`\x82")))
+        self.assertTrue(quality.cut_short(put_bytes("cut.jpg", b"\xff\xd8\xff\xda" + b"\x00" * 70000)))
+        self.assertFalse(quality.cut_short(put_bytes("ok.jpg", b"\xff\xd8\xff\xda" + b"\x00" * 65535 + b"\xff\xd9")))
+        self.assertFalse(quality.cut_short(self.put("ok.txt", "hello")))
+
+    def test_cli_scan_folder_named_search_does_not_inject_separator(self):
+        folder = self.src / "search"
+        folder.mkdir()
+        (folder / "doc.txt").write_text("hello")
+        self.assertEqual(cli.main(["--library", str(self.lib), "scan", str(folder)]), 0)
+        db = store.connect(self.lib / ".sorta")
+        try:
+            self.assertEqual(db.execute("SELECT count(*) FROM files").fetchone()[0], 1)
+        finally:
+            db.close()
+
 
 if __name__ == "__main__":
     unittest.main()

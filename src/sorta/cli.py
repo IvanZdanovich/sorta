@@ -145,10 +145,26 @@ def parser():
     return p
 
 
+def _subcommand_index(argv: list[str]) -> int | None:
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--library":
+            i += 2
+            continue
+        if arg.startswith("--library="):
+            i += 1
+            continue
+        if arg.startswith("-"):
+            return None
+        return i
+    return None
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    at = next((i for i, a in enumerate(argv) if a == "search" and argv[i - 1:i] != ["--library"]), None)
-    if at is not None and argv[at + 1:] not in (["-h"], ["--help"]):
+    at = _subcommand_index(argv)
+    if at is not None and argv[at] == "search" and argv[at + 1:] not in (["-h"], ["--help"]):
         argv.insert(at + 1, "--")  # so that exclusions such as -type:invoice are not read as options
     args = parser().parse_args(argv)
     try:
@@ -167,6 +183,13 @@ def run(args):
     library = args.library.expanduser().resolve()
     state = library / ".sorta"
     db = store.connect(state)
+    try:
+        return _dispatch(db, library, state, args)
+    finally:
+        db.close()
+
+
+def _dispatch(db, library: Path, state: Path, args):
     if args.cmd == "status":
         _status(db)
     elif args.cmd == "scan":

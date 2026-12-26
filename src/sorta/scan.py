@@ -16,6 +16,7 @@ SKIP_DIRS = {"node_modules", "__pycache__", "venv"}
 PACKAGE_EXTS = {".app", ".photoslibrary", ".bundle", ".framework", ".xcodeproj", ".fcpbundle",
                 ".imovielibrary", ".aplibrary", ".musiclibrary", ".tvlibrary"}
 SF_DATALESS = 0x40000000  # evicted to iCloud; reading it would trigger a download
+COMMIT_BATCH = 200
 
 
 def sha256(path) -> str:
@@ -41,18 +42,30 @@ def walk(root: Path, exclude: Path):
 def scan(db, roots, library: Path, report=lambda msg: None) -> dict:
     counts = dict(new=0, duplicate=0, unchanged=0, unsupported=0, cloud_only=0, failed=0)
     library = library.resolve()
-    for root in roots:
-        root = Path(root).expanduser().resolve()
-        if not root.exists():
-            raise FileNotFoundError(f"No such file or folder: {root}")
-        if root == library or library in root.parents:
-            raise ValueError(f"{root} is inside the Sorta library; scan a source folder instead")
-        for path in walk(root, library):
-            try:
-                counts[_register(db, path)] += 1
-            except OSError as e:
-                counts["failed"] += 1
-                report(f"Could not read {path}: {e.strerror or e}")
+    pending = 0
+    try:
+        for root in roots:
+            root = Path(root).expanduser().resolve()
+            if not root.exists():
+                raise FileNotFoundError(f"No such file or folder: {root}")
+            if root == library or library in root.parents:
+                raise ValueError(f"{root} is inside the Sorta library; scan a source folder instead")
+            for path in walk(root, library):
+                try:
+                    counts[_register(db, path)] += 1
+                    pending += 1
+                    if pending >= COMMIT_BATCH:
+                        db.commit()
+                        pending = 0
+                except OSError as e:
+                    counts["failed"] += 1
+                    report(f"Could not read {path}: {e.strerror or e}")
+                except BaseException:
+                    db.rollback()
+                    pending = 0
+                    raise
+    finally:
+        if pending:
             db.commit()
     return counts
 
