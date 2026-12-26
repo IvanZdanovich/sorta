@@ -309,7 +309,7 @@ def _reverse(db, library: Path, op):
         _remember_path(db, src, f["id"])
     if op["action"] in ("copy", "move"):
         store.update(db, f["id"], status="analyzed", library_path=None)
-    elif op["action"] == "issue":
+    elif op["action"] == "issue" and f["status"] == "quarantined":
         store.update(db, f["id"], status="analyzed")
     db.commit()
     _tidy(dst.parent, library)
@@ -341,7 +341,9 @@ def set_aside_list(db) -> list[dict]:
     rows = db.execute(
         "SELECT o.id, o.file_id, o.action, o.src, o.dst, f.title, f.name, f.issue_note "
         "FROM ops o JOIN files f ON f.id=o.file_id "
-        "WHERE o.undone=0 AND o.action IN ('issue','duplicate') ORDER BY o.id DESC"
+        "WHERE o.undone=0 AND o.action IN ('issue','duplicate') "
+        "AND o.id=(SELECT max(id) FROM ops WHERE dst=o.dst AND undone=0) "
+        "ORDER BY o.id DESC"
     ).fetchall()
     return [
         dict(
@@ -361,7 +363,9 @@ def put_back_op(db, library: Path, op_id: int) -> dict:
     """Return one specific set-aside physical file (issue or duplicate) to its original path."""
     recover(db)
     op = db.execute(
-        "SELECT * FROM ops WHERE id=? AND undone=0 AND action IN ('issue','duplicate')", (op_id,)
+        "SELECT * FROM ops WHERE id=? AND undone=0 AND action IN ('issue','duplicate') "
+        "AND id=(SELECT max(id) FROM ops WHERE dst=ops.dst AND undone=0)",
+        (op_id,),
     ).fetchone()
     if not op:
         return dict(undone=0, errors=[])
