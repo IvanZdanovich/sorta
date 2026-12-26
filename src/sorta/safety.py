@@ -106,26 +106,46 @@ def _rmdir_bottom_up(root: Path):
 
 
 def folder_manifest(folder: Path) -> tuple[str, list[tuple[str, int, str]], int, float]:
-    """Deterministic manifest hash and (relpath, size, sha256) list for a folder."""
+    """Deterministic manifest hash and (relpath, size, digest) list for a folder.
+
+    Regular files have size >= 0 and their SHA-256 hex digest.
+    Symlinks have size == -1 and digest == 'link:<target>'.
+    Empty directories have size == -2 and digest == 'dir'.
+    """
     entries: list[tuple[str, int, str]] = []
     total_size = 0
     latest_mtime = folder.stat().st_mtime
     for current, dirs, names in os.walk(folder):
         dirs.sort()
         here = Path(current)
-        for name in sorted(names):
-            if name == ".DS_Store" or (name.startswith(".sorta-") and name.endswith(".tmp")):
-                continue
+        kept_dirs = []
+        for d in dirs:
+            p = here / d
+            st = p.lstat()
+            if stat.S_ISLNK(st.st_mode):
+                rel = p.relative_to(folder).as_posix()
+                entries.append((rel, -1, f"link:{os.readlink(p)}"))
+            else:
+                kept_dirs.append(d)
+        dirs[:] = kept_dirs
+        visible_names = [n for n in sorted(names) if not (n.startswith(".sorta-") and n.endswith(".tmp"))]
+        if here != folder and not dirs and not visible_names:
+            entries.append((here.relative_to(folder).as_posix(), -2, "dir"))
+        for name in visible_names:
             p = here / name
             st = p.lstat()
-            if not stat.S_ISREG(st.st_mode):
-                continue
             rel = p.relative_to(folder).as_posix()
+            if stat.S_ISLNK(st.st_mode):
+                entries.append((rel, -1, f"link:{os.readlink(p)}"))
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                raise OSError(f"Cannot safely file special entry inside folder: {p}")
             digest = sha256(p)
             entries.append((rel, st.st_size, digest))
             total_size += st.st_size
             if st.st_mtime > latest_mtime:
                 latest_mtime = st.st_mtime
+    entries.sort(key=lambda item: item[0])
     h = hashlib.sha256()
     for rel, size, digest in entries:
         h.update(f"{rel}\0{size}\0{digest}\n".encode())
@@ -172,10 +192,17 @@ def copy_folder(
     copied: list[Path] = []
     try:
         tmp.mkdir()
-        for rel, _size, file_digest in entries:
-            src_file = src / rel
+        for rel, size, file_digest in entries:
             dst_file = tmp / rel
+            if size == -2:
+                dst_file.mkdir(parents=True, exist_ok=True)
+                continue
             dst_file.parent.mkdir(parents=True, exist_ok=True)
+            if size == -1 and file_digest.startswith("link:"):
+                os.symlink(file_digest[5:], dst_file)
+                copied.append(dst_file)
+                continue
+            src_file = src / rel
             _copy_file(src_file, dst_file)
             copied.append(dst_file)
             if sha256(dst_file) != file_digest:
@@ -203,11 +230,13 @@ def move_folder(
     if src.stat().st_dev == dst.parent.stat().st_dev:
         return _place(src, dst, before, exact)
     final = copy_folder(src, dst, digest, entries, before, exact)
-    for rel, _, _ in entries:
-        _fsync_file_and_dir(final / rel)
+    for rel, size, _ in entries:
+        if size >= 0:
+            _fsync_file_and_dir(final / rel)
     if folder_manifest(final)[0] != digest or folder_manifest(src)[0] != digest:
         raise OSError(f"Kept the original folder because a final check failed: {src}")
-    for rel, _, _ in entries:
-        _unlink_verified(src / rel)
+    for rel, size, _ in entries:
+        if size >= -1:
+            _unlink_verified(src / rel)
     _rmdir_bottom_up(src)
     return final
