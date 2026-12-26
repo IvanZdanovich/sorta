@@ -25,4 +25,4 @@ jobs:
           PYTHONPATH: src
       - name: Run ruff
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
-        run: uvx ruff check src tests
+        run: uvx ruff check src tests evals
