@@ -51,22 +51,18 @@ def scan(db, roots, library: Path, report=lambda msg: None) -> dict:
             if root == library or library in root.parents:
                 raise ValueError(f"{root} is inside the Sorta library; scan a source folder instead")
             for path in walk(root, library):
-                db.execute("SAVEPOINT reg")
                 try:
                     counts[_register(db, path)] += 1
-                    db.execute("RELEASE reg")
                     pending += 1
                     if pending >= COMMIT_BATCH:
                         db.commit()
                         pending = 0
                 except OSError as e:
-                    db.execute("ROLLBACK TO reg")
-                    db.execute("RELEASE reg")
                     counts["failed"] += 1
                     report(f"Could not read {path}: {e.strerror or e}")
                 except BaseException:
-                    db.execute("ROLLBACK TO reg")
-                    db.execute("RELEASE reg")
+                    db.rollback()
+                    pending = 0
                     raise
     finally:
         if pending:
