@@ -97,7 +97,8 @@ class MediaHelper:
             self.proc = None
 
 
-_XML_FORBIDDEN = re.compile(rb"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+def _forbid_dtd(*_args):
+    raise DamagedError("Document XML contains forbidden DTD or entity declarations")
 
 
 def _read_xml_part(z: zipfile.ZipFile, info: zipfile.ZipInfo) -> ElementTree.Element:
@@ -105,9 +106,10 @@ def _read_xml_part(z: zipfile.ZipFile, info: zipfile.ZipInfo) -> ElementTree.Ele
         raw = fh.read(MAX_XML + 1)
     if len(raw) > MAX_XML:
         raise ExtractError("Document XML part exceeds size limit")
-    if _XML_FORBIDDEN.search(raw):
-        raise DamagedError("Document XML contains forbidden DTD or entity declarations")
-    return ElementTree.fromstring(raw)
+    parser = ElementTree.XMLParser()
+    parser.parser.StartDoctypeDeclHandler = _forbid_dtd
+    parser.parser.EntityDeclHandler = _forbid_dtd
+    return ElementTree.fromstring(raw, parser=parser)
 
 
 def _zip_text(path: Path, pattern: str, all_text=False) -> str:

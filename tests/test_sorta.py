@@ -605,11 +605,12 @@ class ExtractSecurityTest(Base):
         return path
 
     def test_xml_dtd_and_entity_rejected(self):
-        bomb = b'<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY x "boom">]><w:document><w:t>&x;</w:t></w:document>'
-        p = self._make_zip("bomb.docx", {"word/document.xml": bomb})
-        with mock.patch.object(extractor.shutil, "which", return_value=None):
-            with self.assertRaises(extractor.DamagedError):
-                extractor.extract(p, "document", self.root / "pre", extractor.MediaHelper())
+        xml = '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY x "boom">]><w:document><w:t>&x;</w:t></w:document>'
+        for name, data in (("bomb.docx", xml.encode("utf-8")), ("bomb16.docx", xml.encode("utf-16"))):
+            p = self._make_zip(name, {"word/document.xml": data})
+            with mock.patch.object(extractor.shutil, "which", return_value=None):
+                with self.assertRaises(extractor.DamagedError):
+                    extractor.extract(p, "document", self.root / "pre", extractor.MediaHelper())
 
     def test_docx_and_odt_extract_without_textutil(self):
         docx = self._make_zip("ok.docx", {"word/document.xml": b'<w:doc xmlns:w="urn:w"><w:t>Hello DOCX</w:t></w:doc>'})
