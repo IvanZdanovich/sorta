@@ -25,10 +25,12 @@ def _status(db):
         print(f"{r['status']:<10} {r['kind']:<10} {r['n']}")
 
 
-def _scan(db, library, paths):
-    c = scan.scan(db, paths, library, report=lambda m: print(m, file=sys.stderr))
+def _scan(db, library, paths, auto_folders=True, as_folders=False):
+    c = scan.scan(db, paths, library, report=lambda m: print(m, file=sys.stderr),
+                  auto_folders=auto_folders, as_folders=as_folders)
+    extra = f", {c['folders']} folders" if c.get("folders") else ""
     print(f"{c['new']} new, {c['duplicate']} duplicate, {c['unchanged']} unchanged, "
-          f"{c['unsupported']} unsupported, {c['failed']} unreadable")
+          f"{c['unsupported']} unsupported, {c['failed']} unreadable{extra}")
     if c["cloud_only"]:
         print(f"{c['cloud_only']} skipped because they are only in iCloud (download them in Finder first)")
 
@@ -101,6 +103,8 @@ def parser():
     for name, text in (("scan", "Register files without analyzing them"), ("import", "Scan, then analyze")):
         c = add(name, text)
         c.add_argument("paths", nargs="+", type=Path)
+        c.add_argument("--folders", action="store_true", help="treat each direct subfolder as a single folder unit")
+        c.add_argument("--no-auto-folders", action="store_true", help="do not auto-detect project/bundle folders")
         if name == "import":
             c.add_argument("--no-llm", action="store_true", help="use only OCR and simple rules")
     c = add("analyze", "Analyze registered files")
@@ -193,9 +197,9 @@ def _dispatch(db, library: Path, state: Path, args):
     if args.cmd == "status":
         _status(db)
     elif args.cmd == "scan":
-        _scan(db, library, args.paths)
+        _scan(db, library, args.paths, auto_folders=not args.no_auto_folders, as_folders=args.folders)
     elif args.cmd == "import":
-        _scan(db, library, args.paths)
+        _scan(db, library, args.paths, auto_folders=not args.no_auto_folders, as_folders=args.folders)
         _analyze(db, state, not args.no_llm)
     elif args.cmd == "analyze":
         if args.redo:

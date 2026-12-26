@@ -38,14 +38,19 @@ def to_json(db, f, detail=False):
     out = {k: f[k] for k in ("id", "name", "kind", "status", "title", "summary", "category", "date",
                              "date_source", "confidence", "analyzer", "error", "library_path", "issue", "issue_note", "proposed", "proposed_note")}
     out["tags"] = [f"{a}:{b}" for a, b in store.get_tags(db, f["id"])]
+    meta = json.loads(f["meta"])
+    if f["kind"] == "folder":
+        out["file_count"] = meta.get("files", 0)
     if detail:
         out["paths"] = [r["path"] for r in db.execute("SELECT path FROM paths WHERE file_id=? ORDER BY path", (f["id"],))]
-        out["meta"] = json.loads(f["meta"])
+        out["meta"] = meta
         out["excerpt"] = f["body"][:1500]
         known = groups.Groups(db)
         out["target"] = organize.location(db, f) or (str(organize.target_for(db, f, known)) if f["date"] else "")
         out["categories"] = known.names(f["kind"])
-        out["faces"] = faces.in_file(db, f["id"]) if f["kind"] != "document" and faces.ready() else None
+        out["faces"] = faces.in_file(db, f["id"]) if f["kind"] not in ("document", "folder") and faces.ready() else None
+        if f["kind"] == "folder":
+            out["entries"] = [{"path": rel, "size": size} for rel, size, _ in store.get_folder_entries(db, f["id"])]
     return out
 
 
@@ -296,6 +301,9 @@ def make_server(library: Path, port=0):
                     raise BadRequest("Unknown answer")
                 faces.answer(db, ids, body["action"], body.get("person", ""))
                 return self.reply(faces.overview(db))
+            f = self.file(db, path, "/split")
+            if f:
+                return self.reply(organize.split_folder(db, f["id"], library))
             f = self.file(db, path, "/face")
             if f:
                 box = body.get("box")

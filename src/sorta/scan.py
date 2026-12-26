@@ -15,6 +15,11 @@ EXT_KIND = {ext: kind for kind, exts in KINDS.items() for ext in exts.split()}
 SKIP_DIRS = {"node_modules", "__pycache__", "venv"}
 PACKAGE_EXTS = {".app", ".photoslibrary", ".bundle", ".framework", ".xcodeproj", ".fcpbundle",
                 ".imovielibrary", ".aplibrary", ".musiclibrary", ".tvlibrary"}
+FOLDER_MARKERS = {
+    ".sorta-keep", ".git", "pyproject.toml", "package.json", "Cargo.toml", "go.mod",
+    "Makefile", "CMakeLists.txt", "composer.json", "Gemfile", "pom.xml",
+    "build.gradle", "Dockerfile", "docker-compose.yml", "docker-compose.yaml",
+}
 SF_DATALESS = 0x40000000  # evicted to iCloud; reading it would trigger a download
 COMMIT_BATCH = 200
 
@@ -24,23 +29,72 @@ def sha256(path) -> str:
         return hashlib.file_digest(fh, "sha256").hexdigest()
 
 
-def walk(root: Path, exclude: Path):
+def is_folder_unit(folder: Path) -> str:
+    """Return a non-empty reason if folder should be catalogued as one cohesive unit."""
+    try:
+        children = list(folder.iterdir())
+    except OSError:
+        return ""
+    names = {c.name for c in children}
+    if ".sorta-keep" in names:
+        return "marked"
+    if names & FOLDER_MARKERS:
+        return "project"
+    has_supported = False
+    has_companion = False
+    to_check = list(children)
+    for c in children:
+        if c.is_dir() and not c.name.startswith(".") and c.name not in SKIP_DIRS:
+            try:
+                to_check.extend(c.iterdir())
+            except OSError:
+                pass
+    for c in to_check:
+        if c.name.startswith("."):
+            continue
+        try:
+            st = c.lstat()
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        if c.suffix.lower().lstrip(".") in EXT_KIND:
+            has_supported = True
+        else:
+            has_companion = True
+    if has_supported and has_companion:
+        return "bundle"
+    return ""
+
+
+def walk(root: Path, exclude: Path, auto_folders: bool = True, as_folders: bool = False):
     if root.is_file():
-        yield root
+        yield ("file", root)
+        return
+    if auto_folders and (root / ".sorta-keep").exists():
+        yield ("folder", root)
         return
     for folder, dirs, names in os.walk(root):
         here = Path(folder)
-        dirs[:] = sorted(
-            d for d in dirs
-            if not d.startswith(".") and d not in SKIP_DIRS
-            and Path(d).suffix.lower() not in PACKAGE_EXTS and (here / d).resolve() != exclude)
+        kept_dirs = []
+        for d in sorted(dirs):
+            if d.startswith(".") or d in SKIP_DIRS or Path(d).suffix.lower() in PACKAGE_EXTS:
+                continue
+            sub = here / d
+            if sub.resolve() == exclude:
+                continue
+            if (as_folders and here == root) or (auto_folders and is_folder_unit(sub)):
+                yield ("folder", sub)
+            else:
+                kept_dirs.append(d)
+        dirs[:] = kept_dirs
         for name in sorted(names):
             if not name.startswith("."):
-                yield here / name
+                yield ("file", here / name)
 
 
-def scan(db, roots, library: Path, report=lambda msg: None) -> dict:
-    counts = dict(new=0, duplicate=0, unchanged=0, unsupported=0, cloud_only=0, failed=0)
+def scan(db, roots, library: Path, report=lambda msg: None, auto_folders: bool = True, as_folders: bool = False) -> dict:
+    counts = dict(new=0, duplicate=0, unchanged=0, unsupported=0, cloud_only=0, failed=0, folders=0)
     library = library.resolve()
     pending = 0
     try:
@@ -50,9 +104,12 @@ def scan(db, roots, library: Path, report=lambda msg: None) -> dict:
                 raise FileNotFoundError(f"No such file or folder: {root}")
             if root == library or library in root.parents:
                 raise ValueError(f"{root} is inside the Sorta library; scan a source folder instead")
-            for path in walk(root, library):
+            for item_kind, path in walk(root, library, auto_folders=auto_folders, as_folders=as_folders):
                 try:
-                    counts[_register(db, path)] += 1
+                    status = _register_folder(db, path) if item_kind == "folder" else _register(db, path)
+                    counts[status] += 1
+                    if item_kind == "folder" and status in ("new", "duplicate", "unchanged"):
+                        counts["folders"] += 1
                     pending += 1
                     if pending >= COMMIT_BATCH:
                         db.commit()
@@ -68,6 +125,36 @@ def scan(db, roots, library: Path, report=lambda msg: None) -> dict:
         if pending:
             db.commit()
     return counts
+
+
+def _register_folder(db, folder: Path) -> str:
+    from .safety import folder_manifest
+
+    digest, entries, total_size, latest_mtime = folder_manifest(folder)
+    if not entries:
+        return "unsupported"
+    known = db.execute("SELECT * FROM paths WHERE path=?", (str(folder),)).fetchone()
+    row = db.execute("SELECT id FROM files WHERE sha256=?", (digest,)).fetchone()
+    if row:
+        file_id, result = row["id"], "duplicate"
+        db.execute("UPDATE files SET status='pending' WHERE id=? AND status='quarantined'", (file_id,))
+    else:
+        file_id = db.execute(
+            "INSERT INTO files(sha256,size,mtime,name,ext,kind) VALUES(?,?,?,?,?,?)",
+            (digest, total_size, latest_mtime, folder.name, "", "folder"),
+        ).lastrowid
+        store.set_folder_entries(db, file_id, entries)
+        result = "new"
+    db.execute("INSERT OR REPLACE INTO paths VALUES(?,?,?,?)",
+               (str(folder), file_id, total_size, latest_mtime))
+    if known and known["file_id"] == file_id:
+        return "unchanged"
+    if known:
+        old = store.get(db, known["file_id"])
+        others = db.execute("SELECT 1 FROM paths WHERE file_id=?", (old["id"],)).fetchone()
+        if not others and not old["library_path"] and old["status"] != "quarantined":
+            store.delete_file(db, old["id"])
+    return result
 
 
 def _register(db, path: Path) -> str:

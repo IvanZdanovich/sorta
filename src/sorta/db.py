@@ -42,6 +42,10 @@ CREATE TABLE IF NOT EXISTS faces(
   vector BLOB NOT NULL, person TEXT, guess TEXT, score REAL NOT NULL DEFAULT 0,
   label TEXT NOT NULL DEFAULT '');  -- '' judged by the model, 'user' named by hand, 'ignored' a stranger
 CREATE INDEX IF NOT EXISTS faces_file ON faces(file_id);
+CREATE TABLE IF NOT EXISTS folder_entries(
+  file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+  relpath TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL,
+  PRIMARY KEY(file_id, relpath)) WITHOUT ROWID;
 CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
   title, tags, summary, keywords, name, body, tokenize="unicode61 remove_diacritics 2");
 """
@@ -120,3 +124,21 @@ def reindex(db, file_id):
 def delete_file(db, file_id):
     db.execute("DELETE FROM fts WHERE rowid=?", (file_id,))
     db.execute("DELETE FROM files WHERE id=?", (file_id,))
+
+
+def get_folder_entries(db, file_id) -> list[tuple[str, int, str]]:
+    return [
+        (r["relpath"], r["size"], r["sha256"])
+        for r in db.execute(
+            "SELECT relpath, size, sha256 FROM folder_entries WHERE file_id=? ORDER BY relpath",
+            (file_id,),
+        )
+    ]
+
+
+def set_folder_entries(db, file_id, entries: list[tuple[str, int, str]]):
+    db.execute("DELETE FROM folder_entries WHERE file_id=?", (file_id,))
+    db.executemany(
+        "INSERT INTO folder_entries(file_id, relpath, size, sha256) VALUES(?,?,?,?)",
+        [(file_id, rel, size, digest) for rel, size, digest in entries],
+    )

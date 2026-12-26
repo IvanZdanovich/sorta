@@ -4,7 +4,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from . import db as store
-from . import faces, llm, names, organize, quality
+from . import faces, llm, names, organize, quality, scan as scanner
 from .extract import DamagedError, Extracted, ExtractError, MediaHelper, extract
 from .groups import Groups
 from .taxonomy import EVENTS, TYPE_CATEGORY, normalize_tag
@@ -199,44 +199,86 @@ def normalize_tag_text(text) -> str:
     return re.sub(r"[^\w]+", " ", text.lower())
 
 
+def _extract_folder(db, f, folder: Path, prefix: Path, helper: MediaHelper) -> tuple[Extracted, str]:
+    """Summarize a folder from its file tree and up to 4 representative supported files."""
+    entries = store.get_folder_entries(db, f["id"])
+    relpaths = [rel for rel, _, _ in entries]
+    kind_counts = {"document": 0, "photo": 0, "video": 0}
+    sample_candidates: list[tuple[int, str, str]] = []
+    for rel in relpaths:
+        ext = Path(rel).suffix.lower().lstrip(".")
+        k = scanner.EXT_KIND.get(ext, "")
+        if k:
+            kind_counts[k] += 1
+            priority = 0 if Path(rel).name.lower().startswith("readme") else (1 if k == "document" else 2)
+            sample_candidates.append((priority, rel, k))
+    sample_candidates.sort()
+    snippets: list[str] = [f"Folder with {len(entries)} files:\n" + "\n".join(relpaths[:40])]
+    images: list[Path] = []
+    labels: list[str] = []
+    meta: dict = {"files": len(entries), "total_bytes": f["size"]}
+    for idx, (_prio, rel, k) in enumerate(sample_candidates[:4]):
+        try:
+            sub_ex = extract(folder / rel, k, Path(f"{prefix}-f{idx}"), helper)
+            if sub_ex.text:
+                snippets.append(f"[{rel}]\n{sub_ex.text[:1500]}")
+            if sub_ex.images:
+                images.extend(sub_ex.images)
+            labels.extend(sub_ex.labels)
+            if "captured" in sub_ex.meta and "captured" not in meta:
+                meta["captured"] = sub_ex.meta["captured"]
+        except (ExtractError, OSError):
+            continue
+    dominant = "photo" if (kind_counts["photo"] + kind_counts["video"]) > 0 and kind_counts["document"] == 0 else "document"
+    return Extracted(text="\n\n".join(snippets), images=images, meta=meta, labels=list(dict.fromkeys(labels))[:10]), dominant
+
+
 def analyze_one(db, f, state: Path, helper: MediaHelper, use_llm=True, engine=None):
     path = next(iter(organize.sources(db, f["id"])), None)
-    if path is None and f["library_path"] and Path(f["library_path"]).is_file():
+    if path is None and f["library_path"] and (
+        Path(f["library_path"]).is_dir() if f["kind"] == "folder" else Path(f["library_path"]).is_file()
+    ):
         path = Path(f["library_path"])
     if path is None:
-        raise ExtractError("The source file is no longer there")
+        raise ExtractError("The source folder is no longer there" if f["kind"] == "folder" else "The source file is no longer there")
     note = issue = issue_note = ""
     prefix = state / "previews" / str(f["id"])
+    dominant_kind = f["kind"]
     try:
-        ex = extract(path, f["kind"], prefix, helper)
-        if quality.cut_short(path):
-            issue, issue_note = "damaged", "The end of the picture file is missing"
+        if f["kind"] == "folder":
+            ex, dominant_kind = _extract_folder(db, f, path, prefix, helper)
+        else:
+            ex = extract(path, f["kind"], prefix, helper)
+            if quality.cut_short(path):
+                issue, issue_note = "damaged", "The end of the picture file is missing"
     except ExtractError as e:
         ex, note = Extracted(), str(e)  # still file it by name and date, flagged as low confidence
         if isinstance(e, DamagedError):
             issue, issue_note = "damaged", note
     analyzer = "rules"
-    answer = fallback(f["kind"], ex, f["name"])
+    answer = fallback(dominant_kind, ex, f["name"])
     groups = Groups(db)
-    allowed = groups.names(f["kind"])
+    allowed = groups.names(dominant_kind)
     if use_llm and not note:
         try:
-            images = ex.images if f["kind"] != "document" or len(ex.text) < 200 else []
+            images = ex.images if dominant_kind != "document" or len(ex.text) < 200 else []
             reply = llm.ask(SYSTEM, _prompt(f, ex, groups.describe(allowed)), images, _schema(allowed))
             if reply.get("category") in allowed and str(reply.get("title", "")).strip():
-                answer, analyzer = reply, llm.MODEL
+                answer, analyzer = reply, llm._model()
             else:
                 note = "The local model gave an unusable answer"
         except llm.LLMError as e:
             note = str(e)
     for extra in ex.images[1:]:
         extra.unlink(missing_ok=True)  # only the first preview is kept
-    day, source = choose_date(f["kind"], ex, answer, f["name"], f["mtime"])
+    day, source = choose_date(dominant_kind, ex, answer, f["name"], f["mtime"])
     answer = cross_check(allowed, answer, source, groups.is_custom(answer["category"]))
     tags = build_tags(answer, ex, f, day, groups.is_document(answer["category"]))
+    if f["kind"] == "folder":
+        tags = [("type", "folder"), *[t for t in tags if t != ("type", "folder")]]
     keywords = " ".join([*map(str, answer.get("keywords", [])), *(x.replace("_", " ") for x in ex.labels)])
     title = str(answer["title"]).strip()
-    if not issue:
+    if not issue and f["kind"] != "folder":
         issue_note = quality.low_quality(f["kind"], answer["category"], ex.meta, groups.is_document(answer["category"]))
         issue = "low-quality" if issue_note else ""
     if f["kept"] or f["library_path"]:
@@ -250,7 +292,7 @@ def analyze_one(db, f, state: Path, helper: MediaHelper, use_llm=True, engine=No
         keywords=keywords, body=ex.text, meta=ex.meta, error=note,
         issue=issue, issue_note=issue_note, dhash=dhash,
         proposed="", proposed_note="")
-    if engine and not note:
+    if engine and not note and f["kind"] != "folder":
         faces.scan_file(db, f, path, state, helper, engine)
     tags += [("person", normalize_tag(n)) for n in faces.names_in(db, f["id"])]
     store.set_tags(db, f["id"], tags, merge_plurals=True)

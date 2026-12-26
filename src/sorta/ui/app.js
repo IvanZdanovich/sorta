@@ -26,8 +26,9 @@ async function api(path,body){
 }
 const guard=fn=>async(...a)=>{try{return await fn(...a)}catch(e){say(e.message,true)}};
 const preview=f=>{
-  const none=()=>el("div",{className:"thumb",textContent:f.name.split(".").pop().toUpperCase()});
-  if(f.kind==="document"&&!/\.pdf$/i.test(f.name))return none();
+  const label=f.kind==="folder"?`FOLDER${f.file_count?` (${f.file_count})`:""}`:f.name.split(".").pop().toUpperCase();
+  const none=()=>el("div",{className:"thumb",textContent:label});
+  if(f.kind==="folder"||(f.kind==="document"&&!/\.pdf$/i.test(f.name)))return none();
   const q=token?`?t=${encodeURIComponent(token)}`:"";
   const i=el("img",{className:"thumb",alt:"",loading:"lazy",src:`/api/files/${f.id}/preview${q}`});
   i.onerror=()=>i.replaceWith(none());
@@ -133,7 +134,9 @@ function detail(){
     el("div",{className:"row"},ready?el("button",{type:"button",className:"main",textContent:f.status==="approved"?"Approved":"Approve",onclick:()=>decide("approved")}):null,
       ready?el("button",{type:"button",textContent:"Skip",onclick:()=>decide("skipped")}):null,
       el("button",{type:"button",textContent:"Save",onclick:guard(async()=>{await save({});say("Saved")})}),
+      f.kind==="folder"&&!filed?el("button",{type:"button",textContent:"Split into files",onclick:guard(async()=>{const r=await api(`/api/files/${f.id}/split`,{});current=null;dirty=false;detail();await refresh();say(`Split folder into ${r.new+r.duplicate+r.unchanged} files`)})}):null,
       el("button",{type:"button",textContent:"Show in Finder",onclick:guard(()=>api(`/api/files/${f.id}/reveal`,{}))})),
+    f.kind==="folder"&&f.entries?.length?el("details",{},el("summary",{textContent:`Files inside (${f.entries.length})`}),el("pre",{textContent:f.entries.map(e=>e.path).join("\n")})):null,
     ...faceBox(f),
     el("h2",{textContent:filed?"Filed at":f.status==="quarantined"?"Set aside at":"Will be filed at"}),el("div",{className:"path",textContent:f.target||"Not analyzed yet"}),
     f.paths.length?el("h2",{textContent:f.paths.length>1?`Original (${f.paths.length} identical copies)`:"Original"}):null,...f.paths.map(p=>el("div",{className:"path",textContent:p})),

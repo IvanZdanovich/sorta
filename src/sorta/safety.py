@@ -7,8 +7,10 @@ to disk and both sides have been hashed again.
 import ctypes
 import errno
 import fcntl
+import hashlib
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import uuid
@@ -69,27 +71,15 @@ def _copy_file(src: Path, tmp: Path):
     shutil.copy2(src, tmp)
 
 
-def copy(src: Path, dst: Path, digest: str, before=lambda final: None, exact=False) -> Path:
-    """Verified copy; an instant clone on APFS/reflink FS when on the same disk."""
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dst.parent / f".sorta-{uuid.uuid4().hex}.tmp"
-    try:
-        _copy_file(src, tmp)
-        if sha256(tmp) != digest:
-            raise OSError("The file changed since it was scanned. Scan it again")
-        return _place(tmp, dst, before, exact)
-    finally:
-        tmp.unlink(missing_ok=True)  # our own partial copy, never a user file
+def _cleanup_tmp_file(path: Path):
+    path.unlink(missing_ok=True)  # our own partial copy, never a user file
 
 
-def move(src: Path, dst: Path, digest: str, before=lambda final: None, exact=False) -> Path:
-    """Move without ever being without a good copy."""
-    if sha256(src) != digest:
-        raise OSError("The file changed since it was scanned. Scan it again")
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    if src.stat().st_dev == dst.parent.stat().st_dev:
-        return _place(src, dst, before, exact)
-    final = copy(src, dst, digest, before, exact)
+def _unlink_verified(path: Path):
+    path.unlink()
+
+
+def _fsync_file_and_dir(final: Path):
     with open(final, "rb") as fh:
         os.fsync(fh.fileno())
         if hasattr(fcntl, "F_FULLFSYNC"):
@@ -105,7 +95,119 @@ def move(src: Path, dst: Path, digest: str, before=lambda final: None, exact=Fal
             os.close(dir_fd)
     except OSError:
         pass  # directory fsync not supported on some filesystems
+
+
+def _rmdir_bottom_up(root: Path):
+    for current, _, _ in os.walk(root, topdown=False):
+        try:
+            os.rmdir(current)
+        except OSError:
+            pass
+
+
+def folder_manifest(folder: Path) -> tuple[str, list[tuple[str, int, str]], int, float]:
+    """Deterministic manifest hash and (relpath, size, sha256) list for a folder."""
+    entries: list[tuple[str, int, str]] = []
+    total_size = 0
+    latest_mtime = folder.stat().st_mtime
+    for current, dirs, names in os.walk(folder):
+        dirs.sort()
+        here = Path(current)
+        for name in sorted(names):
+            if name == ".DS_Store" or (name.startswith(".sorta-") and name.endswith(".tmp")):
+                continue
+            p = here / name
+            st = p.lstat()
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            rel = p.relative_to(folder).as_posix()
+            digest = sha256(p)
+            entries.append((rel, st.st_size, digest))
+            total_size += st.st_size
+            if st.st_mtime > latest_mtime:
+                latest_mtime = st.st_mtime
+    h = hashlib.sha256()
+    for rel, size, digest in entries:
+        h.update(f"{rel}\0{size}\0{digest}\n".encode())
+    return h.hexdigest(), entries, total_size, latest_mtime
+
+
+def copy(src: Path, dst: Path, digest: str, before=lambda final: None, exact=False) -> Path:
+    """Verified copy; an instant clone on APFS/reflink FS when on the same disk."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.parent / f".sorta-{uuid.uuid4().hex}.tmp"
+    try:
+        _copy_file(src, tmp)
+        if sha256(tmp) != digest:
+            raise OSError("The file changed since it was scanned. Scan it again")
+        return _place(tmp, dst, before, exact)
+    finally:
+        _cleanup_tmp_file(tmp)
+
+
+def move(src: Path, dst: Path, digest: str, before=lambda final: None, exact=False) -> Path:
+    """Move without ever being without a good copy."""
+    if sha256(src) != digest:
+        raise OSError("The file changed since it was scanned. Scan it again")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if src.stat().st_dev == dst.parent.stat().st_dev:
+        return _place(src, dst, before, exact)
+    final = copy(src, dst, digest, before, exact)
+    _fsync_file_and_dir(final)
     if sha256(final) != digest or sha256(src) != digest:
         raise OSError(f"Kept the original because a final check failed: {src}")
-    src.unlink()
+    _unlink_verified(src)
+    return final
+
+
+def copy_folder(
+    src: Path, dst: Path, digest: str, entries: list[tuple[str, int, str]],
+    before=lambda final: None, exact=False,
+) -> Path:
+    """Verified recursive folder copy; stages in a sibling temp dir then renames atomically."""
+    if not src.is_dir():
+        raise OSError("The source folder is no longer there")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.parent / f".sorta-{uuid.uuid4().hex}.tmp"
+    copied: list[Path] = []
+    try:
+        tmp.mkdir()
+        for rel, _size, file_digest in entries:
+            src_file = src / rel
+            dst_file = tmp / rel
+            dst_file.parent.mkdir(parents=True, exist_ok=True)
+            _copy_file(src_file, dst_file)
+            copied.append(dst_file)
+            if sha256(dst_file) != file_digest:
+                raise OSError("The folder changed since it was scanned. Scan it again")
+        if folder_manifest(tmp)[0] != digest:
+            raise OSError("The folder changed since it was scanned. Scan it again")
+        return _place(tmp, dst, before, exact)
+    finally:
+        if tmp.exists():
+            for p in copied:
+                _cleanup_tmp_file(p)
+            _rmdir_bottom_up(tmp)
+
+
+def move_folder(
+    src: Path, dst: Path, digest: str, entries: list[tuple[str, int, str]],
+    before=lambda final: None, exact=False,
+) -> Path:
+    """Move an entire folder atomically on the same disk, or via verified copy across disks."""
+    if not src.is_dir():
+        raise OSError("The source folder is no longer there")
+    if folder_manifest(src)[0] != digest:
+        raise OSError("The folder changed since it was scanned. Scan it again")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if src.stat().st_dev == dst.parent.stat().st_dev:
+        return _place(src, dst, before, exact)
+    final = copy_folder(src, dst, digest, entries, before, exact)
+    for rel, _, _ in entries:
+        _fsync_file_and_dir(final / rel)
+    if folder_manifest(final)[0] != digest or folder_manifest(src)[0] != digest:
+        raise OSError(f"Kept the original folder because a final check failed: {src}")
+    for rel, _, _ in entries:
+        _unlink_verified(src / rel)
+    _rmdir_bottom_up(src)
     return final
