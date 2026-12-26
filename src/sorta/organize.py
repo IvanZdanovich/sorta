@@ -39,7 +39,10 @@ def _flat_folder(category: str, year: str, axis: str) -> str:
     if axis == "year":
         return safe_name(year or "Unknown")
     parts = [p.strip() for p in category.split("/") if p.strip()]
-    return safe_name(" - ".join(parts) if parts else "Other")
+    folder = safe_name(" - ".join(parts) if parts else "Other")
+    if folder.casefold() in {VERIFY.casefold(), TO_REVIEW.casefold(), ".sorta"}:
+        return safe_name(f"Group - {folder}")
+    return folder
 
 
 def _file_stem(db, f, category: str, document: bool, axis: str, patterns: dict | None = None) -> str:
@@ -247,6 +250,8 @@ def regroup(db, library: Path, choices: dict[int, str]) -> dict:
                         path = str(safety.move_folder(src, target, digest, entries, journal))
                     else:
                         path = str(safety.move(src, target, sha256(src), journal))
+                elif name != f["category"]:
+                    _journal(db, batch, file_id, "regroup", src, note)(src)
             _set_group(db, file_id, name, path)
             db.commit()
             result["moved"] += 1
@@ -395,6 +400,8 @@ def _reverse(db, library: Path, op):
             safety.move_folder(dst, undone_dst, f["sha256"], store.get_folder_entries(db, f["id"]))
         else:
             safety.move(dst, undone_dst, f["sha256"])
+    elif op["action"] == "regroup" and dst == src:
+        pass
     else:
         # An edited file/folder goes back too: its current content is what counts.
         if is_folder:

@@ -202,6 +202,22 @@ class FolderSupportTest(unittest.TestCase):
         # Unclear loose file still stays in _To Review under year axis
         self.assertEqual(organize.target_for(self.db, rows["mystery.txt"], groups).parts[0], organize.TO_REVIEW)
 
+        # Same-year regroup journals category change so undo restores the old category
+        self.db.execute("UPDATE files SET status='approved' WHERE id=?", (rows["inv.txt"]["id"],))
+        self.db.commit()
+        self.assertEqual(organize.apply(self.db, self.lib, move=False)["applied"], 1)
+        self.assertEqual(organize.regroup(self.db, self.lib, {rows["inv.txt"]["id"]: "Work"})["moved"], 1)
+        self.assertEqual(store.get(self.db, rows["inv.txt"]["id"])["category"], "Work")
+        self.assertEqual(organize.undo(self.db, self.lib)["undone"], 1)
+        self.assertEqual(store.get(self.db, rows["inv.txt"]["id"])["category"], "Finance/Invoices")
+
+        # Reserved names and flat-folder clashes are rejected when saving custom groups
+        from sorta import groups as grp
+        with self.assertRaises(ValueError):
+            grp.save(self.db, "_To Verify", "should be rejected")
+        with self.assertRaises(ValueError):
+            grp.save(self.db, "Finance - Invoices", "clashes with Finance/Invoices")
+
 
 if __name__ == "__main__":
     unittest.main()
