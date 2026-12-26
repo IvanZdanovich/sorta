@@ -79,6 +79,17 @@ def _unlink_verified(path: Path):
     path.unlink()
 
 
+def _fsync_dir(folder: Path):
+    try:
+        dir_fd = os.open(folder, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        pass  # directory fsync not supported on some filesystems
+
+
 def _fsync_file_and_dir(final: Path):
     with open(final, "rb") as fh:
         os.fsync(fh.fileno())
@@ -87,14 +98,7 @@ def _fsync_file_and_dir(final: Path):
                 fcntl.fcntl(fh.fileno(), fcntl.F_FULLFSYNC)
             except OSError:
                 pass  # not supported on network disks; fsync above still ran
-    try:
-        dir_fd = os.open(final.parent, os.O_RDONLY)
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
-    except OSError:
-        pass  # directory fsync not supported on some filesystems
+    _fsync_dir(final.parent)
 
 
 def _rmdir_bottom_up(root: Path):
@@ -119,17 +123,19 @@ def folder_manifest(folder: Path) -> tuple[str, list[tuple[str, int, str]], int,
         dirs.sort()
         here = Path(current)
         kept_dirs = []
+        had_dir_symlink = False
         for d in dirs:
             p = here / d
             st = p.lstat()
             if stat.S_ISLNK(st.st_mode):
                 rel = p.relative_to(folder).as_posix()
                 entries.append((rel, -1, f"link:{os.readlink(p)}"))
+                had_dir_symlink = True
             else:
                 kept_dirs.append(d)
         dirs[:] = kept_dirs
         visible_names = [n for n in sorted(names) if not (n.startswith(".sorta-") and n.endswith(".tmp"))]
-        if here != folder and not dirs and not visible_names:
+        if here != folder and not dirs and not had_dir_symlink and not visible_names:
             entries.append((here.relative_to(folder).as_posix(), -2, "dir"))
         for name in visible_names:
             p = here / name
@@ -187,6 +193,8 @@ def copy_folder(
     """Verified recursive folder copy; stages in a sibling temp dir then renames atomically."""
     if not src.is_dir():
         raise OSError("The source folder is no longer there")
+    if folder_manifest(src)[0] != digest:
+        raise OSError("The folder changed since it was scanned. Scan it again")
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.parent / f".sorta-{uuid.uuid4().hex}.tmp"
     copied: list[Path] = []
@@ -233,6 +241,9 @@ def move_folder(
     for rel, size, _ in entries:
         if size >= 0:
             _fsync_file_and_dir(final / rel)
+    for current, _, _ in os.walk(final, topdown=False):
+        _fsync_dir(Path(current))
+    _fsync_dir(final.parent)
     if folder_manifest(final)[0] != digest or folder_manifest(src)[0] != digest:
         raise OSError(f"Kept the original folder because a final check failed: {src}")
     for rel, size, _ in entries:
