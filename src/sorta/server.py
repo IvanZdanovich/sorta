@@ -118,8 +118,9 @@ def make_server(library: Path, port=0):
         for f in db.execute("SELECT * FROM files WHERE status IN ('analyzed','approved','applied') ORDER BY id DESC LIMIT 200"):
             rows = sample["document" if known.is_document(f["category"]) else "media"]
             if len(rows) < 4:
-                rows.append([f["name"], organize.target_for(db, f, known).name])
-        return {"patterns": names.patterns(db), "parts": names.PARTS, "sample": sample,
+                rows.append([f["name"], str(organize.target_for(db, f, known))])
+        return {"layout": organize.layout(db), "layouts": list(organize.LAYOUTS),
+                "patterns": names.patterns(db), "parts": names.PARTS, "sample": sample,
                 "renames": [dict(id=i["id"], old=i["src"].name, new=i["dst"].name) for i in organize.rename_plan(db)]}
 
     class Handler(BaseHTTPRequestHandler):
@@ -271,6 +272,9 @@ def make_server(library: Path, port=0):
                 return self.reply(group_page(db))
             if path == "/api/names":
                 names.save_pattern(db, body.get("section"), body.get("pattern", ""))
+                return self.reply(names_page(db))
+            if path == "/api/layout":
+                organize.save_layout(db, body.get("layout", ""))
                 return self.reply(names_page(db))
             if path == "/api/rename":
                 ids = body.get("ids")

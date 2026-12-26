@@ -14,7 +14,43 @@ from .groups import Groups
 
 VERIFY = "_To Verify"
 TO_REVIEW = "_To Review"
+LAYOUTS = ("category", "year")
+DEFAULT_LAYOUT = "category"
 ISSUE_FOLDERS = {"damaged": "Damaged", "low-quality": "Low Quality", "similar": "Similar Photos"}
+
+
+def layout(db) -> str:
+    """Return the configured 1-level flat folder axis ('category' or 'year')."""
+    row = db.execute("SELECT value FROM settings WHERE key='folder_layout'").fetchone()
+    return row["value"] if row and row["value"] in LAYOUTS else DEFAULT_LAYOUT
+
+
+def save_layout(db, axis: str) -> str:
+    """Persist the 1-level flat folder axis ('category' or 'year')."""
+    axis = str(axis).strip().lower()
+    if axis not in LAYOUTS:
+        raise ValueError(f"Layout must be one of: {', '.join(LAYOUTS)}")
+    db.execute("INSERT OR REPLACE INTO settings VALUES('folder_layout',?)", (axis,))
+    db.commit()
+    return axis
+
+
+def _flat_folder(category: str, year: str, axis: str) -> str:
+    if axis == "year":
+        return safe_name(year or "Unknown")
+    parts = [p.strip() for p in category.split("/") if p.strip()]
+    return safe_name(" - ".join(parts) if parts else "Other")
+
+
+def _file_stem(db, f, category: str, document: bool, axis: str, patterns: dict | None = None) -> str:
+    pats = patterns if patterns is not None else names.patterns(db)
+    pattern = pats["document" if document else "media"]
+    stem = names.stem(db, f, document, pattern)
+    if axis == "year" and "{group}" not in pattern:
+        leaf = names._word(category.split("/")[-1])
+        if leaf and not leaf.lower().startswith("other") and leaf.casefold() not in stem.casefold():
+            stem = safe_name(f"{stem}_{leaf}")
+    return stem
 
 
 def _is_folder(f) -> bool:
@@ -43,27 +79,30 @@ def safe_name(text: str) -> str:
 
 
 def target_for(db, f, groups: Groups) -> Path:
-    """Library-relative destination of a catalogue row."""
+    """Library-relative 1-level flat destination of a catalogue row."""
+    axis = layout(db)
+    day = f["date"] or ""
+    year = day[:4] or "Unknown"
     if _is_folder(f):
         title = safe_name(f["title"] or f["name"])
-        day = f["date"] or ""
-        folder_name = safe_name(f"{day} {title}") if day and not title.startswith(day) else title
-        if _is_unclear(f):
-            return Path(TO_REVIEW) / folder_name
         category = f["category"] if f["category"] in groups.all else "Other Documents"
-        year, month = day[:4] or "Unknown", day[:7] or "Unknown"
-        if groups.is_document(category):
-            return Path("Documents") / category / year / folder_name
-        return Path("Photos") / year / month / category / folder_name
+        if _is_unclear(f):
+            folder_name = safe_name(f"{day} {title}") if day and not title.startswith(day) else title
+            return Path(TO_REVIEW) / folder_name
+        flat_cat = _flat_folder(category, year, "category")
+        if axis == "year":
+            raw = f"{day} {flat_cat} - {title}" if day else f"{flat_cat} - {title}"
+        else:
+            raw = f"{day} {title}" if day and not title.startswith(day) else title
+        return Path(_flat_folder(category, year, axis)) / safe_name(raw)
     category = f["category"]
     if category not in groups.all:
         category = "Other Documents" if f["kind"] == "document" else "Other"
     document = groups.is_document(category)
-    name = names.stem(db, f, document, names.patterns(db)["document" if document else "media"]) + f".{f['ext']}"
-    year, month = f["date"][:4], f["date"][:7]
-    if document:
-        return Path("Documents") / category / year / name
-    return Path("Videos" if f["kind"] == "video" else "Photos") / year / month / category / name
+    name = _file_stem(db, f, category, document, axis) + f".{f['ext']}"
+    if _is_unclear(f):
+        return Path(TO_REVIEW) / name
+    return Path(_flat_folder(category, year, axis)) / name
 
 
 def sources(db, file_id) -> list[Path]:
@@ -196,7 +235,7 @@ def regroup(db, library: Path, choices: dict[int, str]) -> dict:
                 if not _exists_item(src, is_folder):
                     raise OSError(f"No longer in the library at {src}")
                 updated_row = {**dict(f), "category": name}
-                if is_folder and name not in ("Other", "Other Documents"):
+                if name not in ("Other", "Other Documents"):
                     updated_row["confidence"] = "medium"
                 target = library / target_for(db, updated_row, groups)
                 target = target.with_name(src.name)  # keep a name the user may have changed
@@ -221,11 +260,13 @@ def regroup(db, library: Path, choices: dict[int, str]) -> dict:
 
 def rename_plan(db) -> list[dict]:
     """Filed items whose name does not follow the pattern, in order of time."""
-    groups, patterns, taken, plan = Groups(db), names.patterns(db), set(), []
+    groups, patterns, axis, taken, plan = Groups(db), names.patterns(db), layout(db), set(), []
     for f in db.execute("SELECT * FROM files WHERE status='applied' ORDER BY date, json_extract(meta,'$.captured'), name, id"):
+        if _is_folder(f):
+            continue
         path = Path(f["library_path"])
         document = groups.is_document(f["category"])
-        wanted = names.stem(db, f, document, patterns["document" if document else "media"])
+        wanted = _file_stem(db, f, f["category"], document, axis, patterns)
         if names.matches(path.stem, wanted) or not path.is_file():
             continue
         new, n = path.with_name(wanted + path.suffix), 2
@@ -493,7 +534,7 @@ def edit(db, file_id: int, changes: dict):
         fields |= dict(issue="", issue_note="", kept=1)  # approving means: checked, keep it
     if fields.get("category", f["category"]) == f["proposed"]:
         fields |= dict(proposed="", proposed_note="")
-    if _is_folder(f) and "category" in fields and fields["category"] not in ("Other", "Other Documents") and f["confidence"] == "low":
+    if "category" in fields and fields["category"] not in ("Other", "Other Documents") and f["confidence"] == "low":
         fields["confidence"] = "medium"
     date_changed = "date" in fields and fields["date"] != f["date"]
     if date_changed:

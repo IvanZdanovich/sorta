@@ -134,6 +134,8 @@ def parser():
     c.add_argument("--documents", metavar="PATTERN", help="for documents; empty restores the default")
     c = add("rename", "Rename filed items to follow the patterns")
     c.add_argument("--dry-run", action="store_true")
+    c = add("layout", "Show or set the 1-level flat folder axis (category or year)")
+    c.add_argument("axis", nargs="?", choices=organize.LAYOUTS, help="top-level folder parameter")
     add("undo", "Reverse the latest apply, triage, resort or rename")
     c = add("faces", "Recognize family members, locally (optional)")
     c.add_argument("action", choices=["setup", "scan", "learn", "list", "forget"])
@@ -272,6 +274,11 @@ def _dispatch(db, library: Path, state: Path, args):
         print(f"{len(found)} suggestions. Choose in: sorta review (Groups), or take all with: sorta resort --accept")
     elif args.cmd == "faces":
         _faces(db, library, state, args)
+    elif args.cmd == "layout":
+        if args.axis:
+            print(organize.save_layout(db, args.axis))
+        else:
+            print(organize.layout(db))
     elif args.cmd == "undo":
         return _report(organize.undo(db, library), "undone")
     elif args.cmd == "search":
