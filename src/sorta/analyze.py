@@ -93,6 +93,38 @@ def _mentioned(value, haystack) -> bool:
     return bool(words) and any(w in haystack for w in words)
 
 
+MONTHS = {
+    "jan": 1, "january": 1, "feb": 2, "february": 2, "mar": 3, "march": 3,
+    "apr": 4, "april": 4, "may": 5, "jun": 6, "june": 6, "jul": 7, "july": 7,
+    "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10, "nov": 11, "november": 11, "dec": 12, "december": 12,
+}
+
+
+def _date_in_text(text: str) -> str:
+    for m in re.finditer(r"(?<!\d)((?:19|20)\d{2})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)", text):
+        found = parse_date(f"{m[1]}-{int(m[2]):02d}-{int(m[3]):02d}")
+        if found:
+            return found
+    for m in re.finditer(r"(?<!\d)(\d{1,2})[./](\d{1,2})[./]((?:19|20)\d{2})(?!\d)", text):
+        found = parse_date(f"{m[3]}-{int(m[2]):02d}-{int(m[1]):02d}")
+        if found:
+            return found
+    for m in re.finditer(r"(?i)\b(\d{1,2})\s+([a-z]{3,9})\.?\s+((?:19|20)\d{2})\b", text):
+        month = MONTHS.get(m[2].lower())
+        if month:
+            found = parse_date(f"{m[3]}-{month:02d}-{int(m[1]):02d}")
+            if found:
+                return found
+    for m in re.finditer(r"(?i)\b([a-z]{3,9})\.?\s+(\d{1,2}),?\s+((?:19|20)\d{2})\b", text):
+        month = MONTHS.get(m[1].lower())
+        if month:
+            found = parse_date(f"{m[3]}-{month:02d}-{int(m[2]):02d}")
+            if found:
+                return found
+    return ""
+
+
 def fallback(kind, extracted: Extracted, name) -> dict:
     text = f"{name}\n{extracted.text}".lower()
     labels = [label.lower() for label in extracted.labels]
@@ -103,6 +135,7 @@ def fallback(kind, extracted: Extracted, name) -> dict:
         category = next((c for c, names in LABEL_ROUTES if names & set(labels)), category)
     title = re.sub(r"[_\-]+", " ", Path(name).stem).strip()
     return {"title": title, "summary": "", "category": category, "type": type_,
+            "date": _date_in_text(extracted.text) if kind == "document" else "",
             "topics": labels[:7], "confidence": "low"}
 
 
@@ -123,12 +156,13 @@ def _prompt(f, extracted: Extracted, described: str) -> str:
     text = re.sub(r"[ \t]+", " ", extracted.text).strip()
     if len(text) > 7000:
         text = text[:5500] + "\n[...]\n" + text[-1500:]
+    safe_text = re.sub(r"<(/?)content\b", r"&lt;\1content", text, flags=re.I)
     lines = ["Groups for category:", described, "", f"Kind: {f['kind']}", f"File name: {f['name']}"]
     if f["kind"] == "video":
         lines.append("The images are frames of one video, in order.")
     if extracted.labels:
         lines.append("Detected in the picture: " + ", ".join(extracted.labels))
-    return "\n".join(lines) + f"\n<content>\n{text or '(no text found)'}\n</content>"
+    return "\n".join(lines) + f"\n<content>\n{safe_text or '(no text found)'}\n</content>"
 
 
 def build_tags(answer, extracted, f, day, is_document=False) -> list[tuple[str, str]]:
