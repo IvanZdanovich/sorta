@@ -44,7 +44,7 @@ class Groups:
 
 def save(db, name, description, section="document") -> str:
     """Create a group, or change the description of an existing one."""
-    from .organize import safe_name
+    from .organize import TO_REVIEW, VERIFY, _flat_folder, safe_name
     parts = [safe_name(p) for p in str(name).split("/") if p.strip(" .")]
     description = " ".join(str(description).split())[:500]
     if not 1 <= len(parts) <= 3 or section not in ("document", "media"):
@@ -52,10 +52,18 @@ def save(db, name, description, section="document") -> str:
     if not description:
         raise ValueError("Describe what belongs in the group; sorting relies on it")
     name = "/".join(parts)
+    raw_flat = safe_name(" - ".join(parts)).casefold()
+    if raw_flat in {VERIFY.casefold(), TO_REVIEW.casefold(), ".sorta"}:
+        raise ValueError("That group name is reserved by Sorta")
+    flat = _flat_folder(name, "", "category").casefold()
     current = Groups(db).all
     known = next((g for g in current.values() if g.name.casefold() == name.casefold()), None)
     if known:
         name, section = known.name, known.section
+    else:
+        clash = next((g.name for g in current.values() if _flat_folder(g.name, "", "category").casefold() == flat), None)
+        if clash:
+            raise ValueError(f"That folder name clashes with existing group {clash}")
     db.execute("INSERT INTO groups VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET description=excluded.description",
                (name, section, description))
     db.commit()
