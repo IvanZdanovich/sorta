@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -16,9 +17,13 @@ from .analyze import parse_date
 from .extract import ExtractError, MediaHelper
 from .taxonomy import parse_tag
 
-PAGE = Path(__file__).parent / "ui" / "index.html"
-CSP = "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'"
+UI_DIR = Path(__file__).parent / "ui"
+PAGE = UI_DIR / "index.html"
+CSS = UI_DIR / "app.css"
+JS = UI_DIR / "app.js"
+CSP = "default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'"
 MAX_BODY = 1_048_576
+COOKIE_NAME = "sorta_session"
 
 
 class BadRequest(Exception):
@@ -116,27 +121,54 @@ def make_server(library: Path, port=0):
         def log_message(self, *args):
             pass
 
-        def reply(self, body, code=200, ctype="application/json"):
+        def reply(self, body, code=200, ctype="application/json", extra_headers=None):
             data = body if isinstance(body, bytes) else json.dumps(body).encode()
             self.send_response(code)
-            for k, v in {"Content-Type": ctype, "Content-Length": len(data), "Cache-Control": "no-store",
-                         "Content-Security-Policy": CSP, "Referrer-Policy": "no-referrer",
-                         "X-Content-Type-Options": "nosniff"}.items():
+            headers = {"Content-Type": ctype, "Content-Length": len(data), "Cache-Control": "no-store",
+                       "Content-Security-Policy": CSP, "Referrer-Policy": "no-referrer",
+                       "X-Content-Type-Options": "nosniff"}
+            if extra_headers:
+                headers.update(extra_headers)
+            for k, v in headers.items():
                 self.send_header(k, str(v))
             self.end_headers()
             self.wfile.write(data)
+
+        def _cookie_token(self) -> str:
+            raw = self.headers.get("Cookie")
+            if not raw:
+                return ""
+            jar = SimpleCookie()
+            try:
+                jar.load(raw)
+            except Exception:
+                return ""
+            morsel = jar.get(COOKIE_NAME)
+            return morsel.value if morsel else ""
 
         def handle_request(self, method):
             url = urlsplit(self.path)
             args = {k: v[0] for k, v in parse_qs(url.query).items()}
             port = self.server.server_address[1]
-            if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            host = self.headers.get("Host")
+            if host not in (f"127.0.0.1:{port}", f"localhost:{port}"):
                 return self.reply({"error": "Open the link that `sorta review` printed"}, 403)
             if method == "GET" and url.path == "/favicon.ico":
                 return self.reply(b"", 204, ctype="image/x-icon")
-            given = self.headers.get("X-Sorta-Token") or args.get("t", "")
+            query_token = args.get("t", "")
+            header_token = self.headers.get("X-Sorta-Token") or ""
+            cookie_token = self._cookie_token()
+            given = header_token or cookie_token or query_token
             if not secrets.compare_digest(given.encode(), token.encode()):
                 return self.reply({"error": "Open the link that `sorta review` printed"}, 403)
+            if method == "GET" and url.path == "/" and query_token:
+                cookie = f"{COOKIE_NAME}={token}; HttpOnly; SameSite=Strict; Path=/"
+                return self.reply(b"", 302, ctype="text/plain", extra_headers={"Location": "/", "Set-Cookie": cookie})
+            if method == "POST" and not header_token:
+                origin = self.headers.get("Origin")
+                fetch_site = self.headers.get("Sec-Fetch-Site")
+                if (origin and origin != f"http://{host}") or (fetch_site and fetch_site not in ("same-origin", "none")):
+                    return self.reply({"error": "Cross-site request blocked"}, 403)
             db = store.connect(state)
             try:
                 if method == "GET":
@@ -178,6 +210,10 @@ def make_server(library: Path, port=0):
         def get(self, db, path, args):
             if path == "/":
                 return self.reply(PAGE.read_bytes(), ctype="text/html; charset=utf-8")
+            if path == "/app.css":
+                return self.reply(CSS.read_bytes(), ctype="text/css; charset=utf-8")
+            if path == "/app.js":
+                return self.reply(JS.read_bytes(), ctype="text/javascript; charset=utf-8")
             if path == "/api/files":
                 offset = max(0, int(args.get("offset", 0)))
                 rows, total = search.search(db, args.get("q", ""), 60, offset, args.get("order", "relevance"))
@@ -186,8 +222,11 @@ def make_server(library: Path, port=0):
                 counts = {r[0]: r[1] for r in db.execute("SELECT status, count(*) FROM files GROUP BY status")}
                 moves = len(groups.proposals(db))
                 counts["flagged"] = db.execute("SELECT count(*) FROM files WHERE issue<>'' AND status='analyzed'").fetchone()[0]
+                set_aside = len(organize.set_aside_list(db))
                 undoable = db.execute("SELECT 1 FROM ops WHERE undone=0").fetchone() is not None
-                return self.reply({"counts": counts, "facets": search.facets(db), "library": str(library), "undoable": undoable, "moves": moves})
+                return self.reply({"counts": counts, "set_aside": set_aside, "facets": search.facets(db), "library": str(library), "undoable": undoable, "moves": moves})
+            if path == "/api/quarantined":
+                return self.reply(organize.set_aside_list(db))
             if path == "/api/groups":
                 return self.reply(group_page(db))
             if path == "/api/names":
@@ -270,6 +309,9 @@ def make_server(library: Path, port=0):
                     return self.reply({"id": faces.add_by_hand(db, f, box, state, helper, faces.Engine())})
                 finally:
                     helper.close()
+            m = re.fullmatch(r"/api/quarantined/(\d+)/put-back", path)
+            if m:
+                return self.reply(organize.put_back_op(db, library, int(m[1])))
             f = self.file(db, path, "/put-back")
             if f:
                 return self.reply(organize.put_back(db, library, f["id"]))

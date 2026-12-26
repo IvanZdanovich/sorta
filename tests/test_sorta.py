@@ -603,6 +603,50 @@ class ServerTest(Base):
         self.assertEqual(self.call("/api/files/1", {"status": "approved"})[0], 400)
         self.assertEqual(self.call("/api/undo", {})[1]["undone"], 1)
 
+    def test_cookie_auth_redirect_and_strict_csp(self):
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        opener = urllib.request.build_opener(NoRedirect)
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            opener.open(self.url)
+        self.assertEqual(ctx.exception.code, 302)
+        cookie = ctx.exception.headers["Set-Cookie"]
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("SameSite=Strict", cookie)
+        self.assertNotIn("unsafe-inline", ctx.exception.headers["Content-Security-Policy"])
+        session_cookie = cookie.split(";", 1)[0]
+        for path, ctype in (("/", "text/html"), ("/app.css", "text/css"), ("/app.js", "text/javascript")):
+            req = urllib.request.Request(self.base + path, headers={"Cookie": session_cookie})
+            with urllib.request.urlopen(req) as r:
+                self.assertEqual(r.status, 200)
+                self.assertIn(ctype, r.headers["Content-Type"])
+                self.assertNotIn("unsafe-inline", r.headers["Content-Security-Policy"])
+        # Cross-origin POST with cookie only is blocked
+        req = urllib.request.Request(
+            self.base + "/api/approve-confident",
+            b"{}",
+            headers={"Cookie": session_cookie, "Origin": "http://evil.example"},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx2:
+            urllib.request.urlopen(req)
+        self.assertEqual(ctx2.exception.code, 403)
+
+    def test_quarantined_lists_issues_and_duplicates_with_per_op_put_back(self):
+        dup = self.put("a copy.txt")
+        bad = self.put("empty.txt", "")
+        self.ingest()
+        self.assertEqual(self.call("/api/triage", {})[1]["moved"], 2)
+        self.assertEqual(self.call("/api/overview")[1]["set_aside"], 2)
+        code, items = self.call("/api/quarantined")
+        self.assertEqual(code, 200)
+        self.assertEqual({i["action"] for i in items}, {"issue", "duplicate"})
+        dup_item = next(i for i in items if i["action"] == "duplicate")
+        self.assertEqual(self.call(f"/api/quarantined/{dup_item['op_id']}/put-back", {})[1]["undone"], 1)
+        self.assertTrue(dup.exists() and not bad.exists())
+        self.assertEqual(self.call("/api/overview")[1]["set_aside"], 1)
+
 
 class ExtractSecurityTest(Base):
     def _make_zip(self, name: str, entries: dict[str, bytes]) -> Path:
