@@ -106,5 +106,51 @@
     "bad": "pick_rate = lambda x: 1 if x else 2\n",
     "good": "def pick_rate(x: int) -> int:\n    return 1 if x else 2\n",
     "example": "src/app.py"
+  },
+  {
+    "tag": "FREEZE_RECORD_FIELDS",
+    "title": "Give a frozen dataclass only fields that cannot change, such as `tuple`, `frozenset`, or, from Python 3.15, `frozendict`.",
+    "why": "`frozen=True` stops a new value for the field, not a change inside it.",
+    "result": "If you keep a `list` or `dict` field, any holder of the record can still change it, and the record cannot be hashed.",
+    "cost": "a conversion where a library hands over a list or a dict.",
+    "fix": "Use tuple, frozenset, or frozendict; frozen=True does not protect a list or dict inside.",
+    "files": [
+      "*.py"
+    ],
+    "find": "^@(?:dataclasses\\.)?dataclass\\([^)\\n]*frozen\\s*=\\s*True[^)\\n]*\\)\\s*\\nclass \\w+[^\\n]*:",
+    "block_has": "^[ \\t]+\\w+\\s*:\\s*(?:list|dict|set|List|Dict|Set|bytearray|defaultdict|deque)\\b",
+    "bad": "@dataclass(frozen=True)\nclass Batch:\n    order_ids: list[int]\n",
+    "good": "@dataclass(frozen=True)\nclass Batch:\n    order_ids: tuple[int, ...]\n",
+    "example": "src/app.py"
+  },
+  {
+    "tag": "KEEP_PARSE_FAILURE",
+    "title": "Keep a failed conversion visible, rather than returning a number in its place.",
+    "why": "A returned 0 or -1 looks like a real value.",
+    "result": "If you return 0 for text that is not a number, it is added to totals, and nothing shows that data was lost.",
+    "cost": "each caller must handle the failure.",
+    "fix": "Raise a named error, or return a record that holds the raw input and the reason.",
+    "files": [
+      "*.py"
+    ],
+    "find": "^[ \\t]*except \\(?[^\\n:]*\\b(?:ValueError|TypeError|KeyError|Exception|InvalidOperation|JSONDecodeError)\\b[^\\n:]*:[ \\t]*\\n[ \\t]+return (?:0(?:\\.0)?|-1)[ \\t]*$",
+    "bad": "def read_weight(text):\n    try:\n        return int(text)\n    except ValueError:\n        return 0\n",
+    "good": "def read_weight(text):\n    try:\n        return int(text)\n    except ValueError as error:\n        raise BadWeightError(text) from error\n",
+    "example": "src/app.py"
+  },
+  {
+    "tag": "VALIDATE_MODEL_COPIES",
+    "title": "Build a changed Pydantic model with `model_validate`, rather than `model_copy(update=...)`.",
+    "why": "Pydantic does not check the values given to `model_copy`.",
+    "result": "If you pass a bad value in `update`, the copy holds it, even when the model is frozen and strict.",
+    "cost": "validation runs again for every field.",
+    "fix": "Use Model.model_validate({**model.model_dump(), ...}); model_copy checks nothing.",
+    "files": [
+      "*.py"
+    ],
+    "find": "\\.model_copy\\(\\s*update\\s*=",
+    "bad": "cheaper = order.model_copy(update={'quantity': -5})\n",
+    "good": "cheaper = Order.model_validate({**order.model_dump(), 'quantity': 5})\n",
+    "example": "src/app.py"
   }
 ]
