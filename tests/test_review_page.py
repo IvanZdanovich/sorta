@@ -749,7 +749,12 @@ class StartTest(PageTest):
             self.assertEqual(store.setting(self.db, "ai")["model"], "tiny:latest")
 
     def test_the_folder_window_fills_the_field_and_mistakes_are_explained(self):
-        page = self.open()
+        with mock.patch.object(folder_job, "can_choose", return_value=False):
+            page = self.open()
+            page.locator("#s-folder").wait_for()
+            self.assertEqual(self.button("Choose…").count(), 0)  # as on a computer without a folder window
+        self.enterContext(mock.patch.object(folder_job, "can_choose", return_value=True))
+        page.reload()
         with mock.patch.object(folder_job, "choose", return_value=str(self.src)):
             self.button("Choose…").click()
             from playwright.sync_api import expect
