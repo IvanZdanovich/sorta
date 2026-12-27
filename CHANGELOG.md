@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.0 - 2026-12-28
+
+- **Your own rules**: files that a search finds get the name and the folder you choose, such as `Flat/{yyyy}`.
+- **Sorta learns your habits**: it suggests rules from names you type and from folders you already keep in order.
+- **Take your workflow to another computer** in one file, with `sorta workflow export` and `import` or on the page.
+- **Work on many items at once**: tick items, a range or a whole list, then approve, skip, copy, move, group, tag, rename or set aside.
+- **Move originals to the Trash**, one or many. Sorta checks the remaining copy first, asks before a file without a copy goes, and Undo
+  puts them back until you empty the Trash.
+- **Undo covers decisions too**: approvals, skips, groups, tags and typed details, step by step with file changes. Command or Control + Z
+  works as well. After undoing a copy, items are approved again, as before the copy, instead of back in To review.
+- **Search in long lists of choices**: lists with more than 5 choices have a search field.
+- **One Filter list** in place of the long lists of tags at the side. It offers what occurs in the open list, and shows filters in use as chips.
+- **Set up beside the work.** Groups, file names, workflows and people open in a side panel over any list. Links stand where a setting is
+  used, and every list of groups ends with **New group…**, which adds the group and chooses it there.
+- **Workflows** has its own place under **Set up**, with your rules, suggestions and the file for another computer.
+- **Clearer review page**: each list has a title, says what it is for, and shows only its own actions, with the number of items they cover.
+  "File approved" is now "Copy 3 items to library" in the Approved list, and "Undo last" says what it undoes.
+- **Actions follow your search**: approving, copying and moving cover the items in the list, not hidden ones.
+- An approval can be taken back with **Back to review**.
+- **Several filters work together**: two types, years, kinds, categories or extensions now find files with either one. Before, they
+  found nothing. `person:anna,ben` finds either person, and `person:anna person:ben` still finds both together.
+- With a pattern built on the code, further identical copies keep their names instead of being offered new ones.
+
 ## 0.2.0 - 2026-12-27
 
 - **Start page:** choose a folder and one or more tasks: sort, rename in place, find duplicates and bad files, or tag for search.

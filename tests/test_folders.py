@@ -76,11 +76,11 @@ class FolderSupportTest(unittest.TestCase):
         self.assertEqual(moved_dir.parent, self.lib / "Work")
         self.assertTrue((moved_dir / "src/app.py").is_file())
 
-        # Undo regroup restores to _To Review, then undo apply restores to analyzed
+        # Undo regroup restores to _To Review, then undo apply restores to approved
         self.assertEqual(organize.undo(self.db, self.lib)["undone"], 1)
         self.assertIn(f"/{organize.TO_REVIEW}/", store.get(self.db, rows["my_tool"]["id"])["library_path"])
         self.assertEqual(organize.undo(self.db, self.lib)["undone"], 2)
-        self.assertEqual(store.get(self.db, rows["acme_invoice_pack"]["id"])["status"], "analyzed")
+        self.assertEqual(store.get(self.db, rows["acme_invoice_pack"]["id"])["status"], "approved")
 
     def test_move_folder_and_undo_restores_original_folder(self):
         folder = self._make_folder("tax_2024", {

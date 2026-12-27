@@ -1,6 +1,6 @@
 """The only module that moves or removes user files.
 
-Rules: nothing is ever overwritten; a file is moved by renaming it, so its content is never at risk;
+Rules: nothing is ever overwritten; nothing is erased that the user did not ask to be, and then it only goes to the Trash; a file is moved by renaming it, so its content is never at risk;
 and only when it must cross to another disk is the original removed, after its copy has been flushed
 to disk and both sides have been hashed again.
 """
@@ -14,7 +14,9 @@ import stat
 import subprocess
 import sys
 import uuid
+from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 from .scan import sha256
 
@@ -156,6 +158,71 @@ def folder_manifest(folder: Path) -> tuple[str, list[tuple[str, int, str]], int,
     for rel, size, digest in entries:
         h.update(f"{rel}\0{size}\0{digest}\n".encode())
     return h.hexdigest(), entries, total_size, latest_mtime
+
+
+def to_trash(src: Path) -> Path:
+    """Move a file or folder to the Trash of the computer, and return its place there. Never erases it."""
+    return _mac_trash(src) if sys.platform == "darwin" else _linux_trash(src)
+
+
+def _mac_trash(src: Path) -> Path:
+    """Ask macOS, as Finder does, so that every disk uses its own Trash."""
+    pointer = ctypes.c_void_p
+    ctypes.CDLL("/System/Library/Frameworks/Foundation.framework/Foundation")
+    objc = ctypes.CDLL("/usr/lib/libobjc.dylib")
+    for name in ("objc_getClass", "sel_registerName"):
+        getattr(objc, name).restype, getattr(objc, name).argtypes = pointer, [ctypes.c_char_p]
+
+    def send(target, selector: bytes, *args, types=(), result=pointer):
+        call = ctypes.CFUNCTYPE(result, pointer, pointer, *types)(("objc_msgSend", objc))
+        return call(target, objc.sel_registerName(selector), *args)
+    pool = send(send(objc.objc_getClass(b"NSAutoreleasePool"), b"alloc"), b"init")
+    try:
+        text = send(objc.objc_getClass(b"NSString"), b"stringWithUTF8String:", os.fsencode(src), types=(ctypes.c_char_p,))
+        if not text:
+            raise OSError(f"Left in place, because its name cannot be read: {src}")
+        url = send(objc.objc_getClass(b"NSURL"), b"fileURLWithPath:", text, types=(pointer,))
+        place, error = pointer(), pointer()
+        manager = send(objc.objc_getClass(b"NSFileManager"), b"defaultManager")
+        if send(manager, b"trashItemAtURL:resultingItemURL:error:", url, ctypes.byref(place), ctypes.byref(error),
+                types=(pointer, pointer, pointer), result=ctypes.c_bool):
+            return Path(os.fsdecode(send(place, b"fileSystemRepresentation", result=ctypes.c_char_p)))
+        why = send(send(error, b"localizedDescription"), b"UTF8String", result=ctypes.c_char_p) if error else b""
+        raise OSError(f"Left in place, because it could not go to the Trash. {os.fsdecode(why or b'')}".strip())
+    finally:
+        send(pool, b"drain", result=None)
+
+
+def _linux_trash(src: Path) -> Path:
+    """The home Trash of the freedesktop.org specification, which file managers show."""
+    trash = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "Trash"
+    files, info = trash / "files", trash / "info"
+    for folder in (files, info):
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if src.stat().st_dev != files.stat().st_dev:
+        raise OSError(f"Left in place, because it is on another disk than the Trash: {src}")
+    for target in _names(files / src.name):
+        note = info / (target.name + ".trashinfo")
+        try:
+            with open(note, "x", encoding="utf-8") as fh:
+                fh.write(f"[Trash Info]\nPath={quote(str(src))}\nDeletionDate={datetime.now():%Y-%m-%dT%H:%M:%S}\n")
+        except FileExistsError:
+            continue
+        try:
+            rename_new(src, target)
+            return target
+        except FileExistsError:
+            _cleanup_tmp_file(note)
+        except OSError:
+            _cleanup_tmp_file(note)
+            raise
+    raise OSError(f"Left in place, because the Trash is full of files with this name: {src}")
+
+
+def left_trash(place: Path):
+    """Remove the note about a file that has been put back from a Linux Trash."""
+    if place.parent.name == "files" and place.parent.parent.name == "Trash":
+        _cleanup_tmp_file(place.parent.parent / "info" / (place.name + ".trashinfo"))
 
 
 def copy(src: Path, dst: Path, digest: str, before=lambda final: None, exact=False) -> Path:

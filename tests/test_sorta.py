@@ -620,7 +620,7 @@ class SafetyTest(Base):
         self.db.rollback()
         self.assertEqual(self.only()["status"], "approved")
         organize.undo(self.db, self.lib)
-        self.assertEqual((src.read_text(), self.only()["status"]), (INVOICE, "analyzed"))
+        self.assertEqual((src.read_text(), self.only()["status"]), (INVOICE, "approved"))
 
     def test_rename_never_replaces(self):
         a, b = self.put("a.txt", "1"), self.put("b.txt", "2")
@@ -699,7 +699,7 @@ class GroupsTest(Base):
             self.assertTrue(expected.is_file())
         self.assertEqual(store.get(self.db, 1)["category"], "Finance/Invoices")
         organize.undo(self.db, self.lib)
-        self.assertEqual(store.get(self.db, 1)["status"], "analyzed")
+        self.assertEqual(store.get(self.db, 1)["status"], "approved")
 
     def test_declined_suggestion_does_not_return(self):
         grouping.save(self.db, "Hosting", "Web hosting papers")
@@ -749,6 +749,16 @@ class NamesTest(Base):
         self.assertEqual(self.stem(dict(f, name="IMG_4821.HEIC")), "2025_07_4821_portrait")
         self.assertEqual(self.stem(dict(f, name="IMG_20250702_123456.jpg")), "2025_07_123456_portrait")
         self.assertEqual(self.stem(dict(f, name="scan 2025-07-02.jpg")), "2025_07_3fa2b1_portrait")  # a date is no number
+
+    def test_every_name_that_is_given_is_recognised_later(self):
+        plain = dict(self.photo([("person", "ben"), ("place", "lake-como"), ("org", "acme")], 1), sha256="3fa2b1c4")
+        for f in (plain, dict(plain, title="Bardzo długi tytuł zdjęcia " * 9), dict(plain, name="IMG_4821.jpg")):
+            for pattern in ("{yyyy}_{mm}_{unique}_{shot|type}", "{type}_{unique}_{title}", "{org}_{place}_{who}_{title}_{unique}_{type}", names.DEFAULTS["media"]):
+                given = names.candidates(self.db, f, False, pattern)
+                for name in [next(given) for _ in range(4)]:
+                    with self.subTest(pattern, name=name):
+                        self.assertTrue(names.follows(self.db, f, False, pattern, name))
+                self.assertFalse(names.follows(self.db, f, False, pattern, "2025_07_Another_name"))
 
     def test_document_names_keep_the_original_title(self):
         f = dict(self.photo([("type", "contract")], title="Umowa najmu – ul. Długa 5"), kind="document", sha256="3fa2b1c4")
@@ -939,6 +949,26 @@ class SearchTest(Base):
         for query in ("beach", "org:invoice", "-tag:invoice", "-hosting", "before:2024-02", "kind:photo", '"hosting web"'):
             self.assertEqual(self.found(query), 0, query)
 
+    def test_several_filters_together(self):
+        self.put("b.txt", "Umowa najmu lokalu Warszawa")
+        self.ingest()
+        first, second = (r["id"] for r in self.db.execute("SELECT id FROM files ORDER BY id"))
+        for file_id, kinds in ((first, "type:invoice year:2024 person:anna person:ben"), (second, "type:contract year:2021 person:anna")):
+            self.db.execute("DELETE FROM tags WHERE file_id=?", (file_id,))
+            self.db.executemany("INSERT INTO tags(file_id, facet, name) VALUES(?,?,?)", [(file_id, *t.split(":")) for t in kinds.split()])
+        self.db.execute("UPDATE files SET kind='photo', status='applied' WHERE id=?", (second,))
+        both, one, two = {first, second}, {first}, {second}
+        for query, wanted in {
+            "type:invoice type:contract": both, "type:invoice,contract": both, "type:invoice, year:2024": one,  # one type and year each: either
+            "year:2024 year:2021": both, "kind:document kind:photo": both, "type:invoice type:contract year:2021": two,
+            "type:invoice type:contract kind:photo ext:txt": two, "type:invoice type:contract year:1999": set(),
+            "person:anna person:ben": one, "person:ben,anna": both, "person:ben person:carl": set(),  # people add up
+            "-type:invoice,letter": two, "-type:invoice -type:contract": set(), "type:invoice type:contract -person:ben": two,
+            "status:analyzed status:applied": set(), "status:analyzed,applied": both, "status:applied type:invoice type:contract": two,
+        }.items():
+            with self.subTest(query):
+                self.assertEqual({r["id"] for r in search.search(self.db, query)[0]}, wanted)
+
     def test_cli_accepts_leading_exclusion(self):
         for query, count in ((["-tag:invoice"], 0), (["-topic:beach", "hosting"], 1)):
             out = io.StringIO()
@@ -1112,6 +1142,9 @@ class ServerTest(Base):
             self.assertEqual(self.call("/api/undo", bad)[0], 400, bad)
         self.assertEqual(self.call("/api/files/1")[1]["status"], "applied")
         self.undo()
+        self.assertEqual(self.call("/api/files/1")[1]["status"], "approved")
+        self.undo()
+        self.assertEqual(self.call("/api/files/1")[1]["status"], "analyzed")
         overview = self.call("/api/overview")[1]
         self.assertEqual((overview["undoable"], overview["undo_batch"]), (False, None))
 
@@ -1152,6 +1185,21 @@ class ServerTest(Base):
         with self.assertRaises(urllib.error.HTTPError) as ctx2:
             urllib.request.urlopen(req)
         self.assertEqual(ctx2.exception.code, 403)
+
+    def test_bulk_actions_cover_the_items_of_a_search(self):
+        for name in ("one", "two", "three"):
+            self.put(name + ".txt", "Text of " + name)
+        self.ingest()
+        self.db.execute("UPDATE files SET title=name, confidence='high', status='analyzed', issue='', date='2024-03-12'")
+        self.db.commit()
+        ids = {r["name"]: r["id"] for r in self.db.execute("SELECT id, name FROM files")}
+        self.assertEqual([i["id"] for i in self.call("/api/confident?q=two")[1]], [ids["two.txt"]])
+        self.assertEqual(self.call("/api/approve-confident", {"ids": [ids["one.txt"], ids["two.txt"], 999]}), (200, {"approved": 2}))
+        self.assertEqual(self.call("/api/approve-confident", {"ids": "all"}), (400, {"error": "Unknown items"}))
+        self.assertEqual(self.call("/api/apply", {"q": "two status:approved"})[1]["applied"], 1)
+        states = {r["name"]: r["status"] for r in self.db.execute("SELECT name, status FROM files WHERE name<>'a.txt'")}
+        self.assertEqual(states, {"one.txt": "approved", "two.txt": "applied", "three.txt": "analyzed"})
+        self.assertEqual(self.call("/api/overview")[1]["undo_work"], "copying 1 item")
 
     def test_quarantined_lists_issues_and_duplicates_with_per_op_put_back(self):
         dup = self.put("a copy.txt")

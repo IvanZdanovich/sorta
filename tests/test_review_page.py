@@ -14,7 +14,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from unittest import mock
 
-from sorta import analyze, faces, folder_job, llama, llm, names, organize, safety, scan, server
+from sorta import analyze, faces, folder_job, llama, llm, names, organize, rules, safety, scan, server
 from sorta import db as store
 
 HAVE_PLAYWRIGHT = all(importlib.util.find_spec(name) for name in ("playwright", "axe_playwright_python"))
@@ -72,12 +72,31 @@ class PageTest(unittest.TestCase):
         self.problems = []
         self.page.on("pageerror", lambda e: self.problems.append(str(e)))
         self.addCleanup(lambda: self.assertEqual(self.problems, []))
-        self.page.goto(self.url + path)
+        self.page.goto(self.url)
+        if path:  # the link with the token always opens the first page
+            self.page.goto(self.url.split("?")[0] + "?" + path)
         self.page.wait_for_selector("#nav button", state="attached")
         return self.page
 
     def button(self, name, within=None):
         return (within or self.page).get_by_role("button", name=name, exact=True)
+
+    def list(self, name):
+        self.page.locator("#nav button", has_text=name).first.click()
+        self.expect_text("#view-title", name)
+
+    def list_pane(self, name):
+        self.page.locator("#nav button", has_text=name).first.click()
+        self.expect_text("#nav button[aria-current=page]", name)
+
+    def side(self, name):
+        """Open a setup panel from the sidebar."""
+        self.page.locator("#nav button", has_text=name).first.click()
+        self.expect_text("#side-title", name.split(" (")[0])
+
+    def approve_confident(self):
+        self.page.locator("#confident").click()
+        self.page.locator("dialog button.main").click()
 
     def select(self, title):
         """Open an item, and wait until its details are the ones shown."""
@@ -122,14 +141,14 @@ class LostWorkTest(PageTest):
     def test_double_click_on_undo_reverses_one_operation(self):
         self.file_two_batches()
         page = self.open()
-        box = self.button("Undo last").bounding_box()
+        box = self.page.locator("#undo").bounding_box()
         x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
         page.mouse.click(x, y)
         page.wait_for_timeout(300)
         page.mouse.click(x, y)
         page.wait_for_timeout(1000)
-        self.assertEqual(self.statuses(), {"Invoice 000": "applied", "Invoice 001": "analyzed"})
-        self.button("Undo last").click()  # a deliberate second undo still works
+        self.assertEqual(self.statuses(), {"Invoice 000": "applied", "Invoice 001": "approved"})
+        self.page.locator("#undo").click()  # a deliberate second undo still works
         self.expect_text("#msg", "1 ")
         page.wait_for_selector("#undo:disabled")
         page.wait_for_timeout(200)
@@ -137,12 +156,13 @@ class LostWorkTest(PageTest):
 
     def test_buttons_send_nothing_while_their_request_runs(self):
         self.add(2, status="approved")
-        page = self.open()
+        page = self.open(path="queue=approved")
+        self.button("Copy 2 items to library").wait_for()
         sent = []
         page.on("request", lambda r: sent.append(r.url) if r.method == "POST" else None)
         page.route("**/api/apply", lambda route: (page.wait_for_timeout(400), route.continue_()))
         page.evaluate("document.getElementById('apply').click();document.getElementById('apply').click()")
-        self.assertTrue(self.button("File approved").is_disabled())
+        self.assertTrue(page.locator("#apply").is_disabled())
         self.expect_text("#msg", "2 copied")
         self.assertEqual(len(sent), 1)
 
@@ -156,25 +176,34 @@ class LostWorkTest(PageTest):
         page.wait_for_timeout(1500)
         self.assertEqual(page.locator("#msg").text_content(), "")
         self.assertEqual((self.count("applied"), self.count("approved")), (2, 1))
-        self.assertTrue(self.button("Undo last").is_enabled())
+        self.assertTrue(self.page.locator("#undo").is_enabled())
 
     def test_unsaved_title_is_kept_unless_the_user_agrees(self):
-        self.add(3)
+        self.add(3, confidence="high")
         self.db.execute("UPDATE files SET status='approved' WHERE title='Invoice 002'")
         self.db.commit()
         page = self.open()
         self.select("Invoice 000")
-        for name in ("File approved", "Approve confident"):
+        for name in ("#confident", "#next button"):
             page.locator("#f-title").fill("My own title")
             self.answer(accept=False)
-            self.button(name).click()
+            page.locator(name).click()
             self.assertEqual(len(self.asked), 1, name)
             self.expect_title("My own title")
+        self.assertEqual(self.count("approved"), 1)
+        self.answer(accept=True)
+        page.locator("#next button").click()
+        self.expect_text("#view-title", "Approved")
+        self.select("Invoice 002")
+        page.locator("#f-title").fill("My own title")
+        self.answer(accept=False)
+        self.button("Copy 1 item to library").click()
+        self.expect_title("My own title")
         self.assertEqual(self.count("applied"), 0)
         self.answer(accept=True)
-        self.button("File approved").click()
+        self.button("Copy 1 item to library").click()
         self.expect_text("#msg", "1 copied")
-        self.expect_title("Invoice 000")
+        self.assertEqual(self.count("applied"), 1)
 
     def test_reload_warns_only_while_there_are_edits(self):
         self.add(1)
@@ -335,12 +364,11 @@ class NavigationTest(PageTest):
                 page = self.open(size)
                 self.assertTrue(self.button("Show more").is_visible())
                 if size is NARROW:
-                    self.button("Filters").click()
-                page.locator("#nav button", has_text="Groups").click()
-                self.expect_text("#people", "New group")
-                self.button("Approve confident").click()
-                self.expect_text("#msg", "approved")
-                page.wait_for_timeout(1000)
+                    self.button("Menu").click()
+                page.locator("#nav button", has_text="Start").click()
+                self.expect_text("#people", "Choose a folder")
+                page.evaluate("refresh()")
+                page.wait_for_timeout(300)
                 self.assertFalse(self.button("Show more").is_visible())
                 self.db.execute("UPDATE files SET status='analyzed'")
                 self.db.commit()
@@ -351,7 +379,7 @@ class NavigationTest(PageTest):
             with self.subTest(size=size):
                 page = self.open(size)
                 if size is NARROW:
-                    self.button("Filters").click()
+                    self.button("Menu").click()
                 page.locator("#nav button", has_text="Approved").click()
                 self.expect_shown(3)
                 page.locator("#order").select_option("name")
@@ -365,8 +393,9 @@ class NavigationTest(PageTest):
                 self.expect_text("#nav button[aria-current=page]", "Approved")
                 page.goto(self.url.split("?")[0] + "?queue=nonsense&order=nonsense")
                 self.expect_text("#nav button[aria-current=page]", "To review")
-                page.goto(self.url.split("?")[0] + "?queue=names")
-                self.expect_text("#people", "File names")
+                page.goto(self.url.split("?")[0] + "?queue=names")  # a bookmark from before the panel
+                self.expect_text("#side-title", "File names")
+                self.expect_text("#view-title", "To review")
 
     def test_nothing_scrolls_sideways_at_320_px(self):
         self.add(3, title="A-very-long-name-without-any-place-to-break-it-in-the-middle-of-the-line")
@@ -379,18 +408,62 @@ class NavigationTest(PageTest):
         page.wait_for_selector("#f-title")
         fits("details")
         self.button("Back").click()
-        self.button("Filters").click()
-        for name in ("Start", "People (faces)", "Groups", "File names"):
-            page.locator("#nav button", has_text=name).click()
-            page.wait_for_selector("#people h3")
+        self.button("Menu").click()
+        for name in ("People (faces)", "Groups", "File names", "Workflows"):
+            self.side(name)
+            page.wait_for_selector("#side-body h3")
             page.wait_for_timeout(100)
             fits(name)
+            self.assertLessEqual(page.evaluate("document.getElementById('side').scrollWidth"), 320, name)
+            self.button("Done").click()
+        self.list_pane("Start")
+        page.wait_for_selector("#people h3")
+        fits("Start")
+
+
+class CombinedFilterTest(PageTest):
+    def test_filters_are_chosen_from_one_list_and_shown_as_chips(self):
+        from playwright.sync_api import expect
+        self.add(3)
+        self.db.execute("DELETE FROM tags")
+        for n, tags in enumerate((("type:invoice", "org:acme"), ("type:contract", "org:beta"), ("type:letter", "place:warszawa"))):
+            self.db.executemany("INSERT INTO tags(file_id, facet, name) VALUES(?,?,?)", [(self.row(f"Invoice {n:03}")["id"], *t.split(":")) for t in tags])
+        self.db.commit()
+        page = self.open()
+        self.assertEqual(page.locator("#nav").get_by_text("warszawa").count(), 0)
+        page.locator("#filter").click()
+        self.assertEqual(page.locator(".group-name").all_text_contents(), ["Type", "Organization", "Place"])
+        page.keyboard.type("type inv")  # the heading counts too
+        expect(page.locator("#menu [role=option]")).to_have_text(["invoice1"])
+        page.keyboard.press("Enter")
+        expect(page.locator("#grid strong")).to_have_text(["Invoice 000"])
+        page.locator("#filter").select_option("type:contract")
+        expect(page.locator("#grid strong")).to_have_text(["Invoice 000", "Invoice 001"])  # either of them
+        self.assertEqual((page.locator("#q").input_value(), page.locator("#chips button").all_text_contents()),
+                         ("", ["Type: invoice ×", "Type: contract ×", "Clear filters"]))
+        self.expect_text("#view-title", "To review")
+        page.reload()
+        expect(page.locator("#grid strong")).to_have_text(["Invoice 000", "Invoice 001"])
+        self.button("Remove the filter Type: invoice").click()
+        expect(page.locator("#grid strong")).to_have_text(["Invoice 001"])
+        self.list("Approved")
+        self.expect_text("#grid", "Nothing in Approved. 1 match in all items")
+        self.button("Remove the filter Type: contract").click()
+        self.expect_text("#grid", "Nothing is approved")
+        self.assertTrue(page.locator("#filter").is_disabled() or not page.locator("#filter").is_visible())
+
+    def test_set_up_stands_above_start(self):
+        self.add(1)
+        page = self.open()
+        names = page.evaluate("[...document.querySelectorAll('#queues > *')].map(n=>(n.firstElementChild||n).textContent)")
+        self.assertEqual(names, ["Set up", "Groups", "File names", "Workflows", "People (faces)",
+                                 "Work", "Start", "To review", "Approved", "In library", "Problems", "All items"])
 
 
 class FeedbackTest(PageTest):
     def pane(self, name, heading):
-        self.page.locator("#nav button", has_text=name).click()
-        self.expect_text("#people h3:first-child", heading)
+        self.side(name)
+        self.expect_text("#side-body h3:first-child", heading)
 
     def test_filing_shows_a_count_until_it_ends(self):
         self.add(12, status="approved")
@@ -400,19 +473,19 @@ class FeedbackTest(PageTest):
         def slow_copy(*args):
             time.sleep(0.15)
             return copy(*args)
-        page = self.open()
+        page = self.open(path="queue=approved")
         page.clock.install()
         page.reload()
         with mock.patch.object(safety, "copy", slow_copy):
-            self.button("File approved").click()
-            expect(page.locator("#msg")).to_have_text(re.compile(r"^Filing [1-9]\d* of 12$"))
+            self.button("Copy 12 items to library").click()
+            expect(page.locator("#msg")).to_have_text(re.compile(r"^Adding to library: [1-9]\d* of 12$"))
             page.clock.fast_forward(7000)  # ordinary messages are gone by then
-            self.assertRegex(page.locator("#msg").text_content(), r"^Filing \d+ of 12$")
+            self.assertRegex(page.locator("#msg").text_content(), r"^Adding to library: \d+ of 12$")
             page.reload()  # the work goes on, and so does the count
             self.expect_text("#msg", "of 12")
             expect(page.locator("#msg")).not_to_contain_text("of 12")
         self.assertEqual(self.count("applied"), 12)
-        self.expect_text("#nav button:has-text('Filed')", "12")
+        self.expect_text("#nav button:has-text('In library')", "12")
 
     def test_undo_refreshes_the_open_pane_and_keeps_typed_text(self):
         self.add(2, status="approved")
@@ -421,11 +494,11 @@ class FeedbackTest(PageTest):
         self.open()
         self.pane("File names", "Folders")
         self.button("Rename all 2").click()
-        self.expect_text("#people", "All filed items follow the patterns")
+        self.expect_text("#side", "All filed items follow the patterns")
         self.page.locator("#p-media").fill("{yyyy}_{who}")
-        self.button("Undo last").click()
+        self.page.locator("#undo").click()
         self.expect_text("#msg", "2 old names restored")
-        self.expect_text("#people", "Rename all 2")
+        self.expect_text("#side", "Rename all 2")
         self.assertEqual(self.page.locator("#p-media").input_value(), "{yyyy}_{who}")
 
     def test_undo_refreshes_groups_and_set_aside(self):
@@ -433,8 +506,9 @@ class FeedbackTest(PageTest):
         self.add(1, "Letter", proposed="Health", proposed_note="Fits")
         organize.triage(self.db, self.lib)
         self.open()
-        self.pane("Set aside", "Set aside (1)")
-        self.button("Undo last").click()
+        self.list_pane("Set aside")
+        self.expect_text("#people h3:first-child", "Set aside (1)")
+        self.page.locator("#undo").click()
         self.expect_text("#msg", "1 moved back")
         self.expect_text("#people h3", "Set aside (0)")
         self.db.execute("UPDATE files SET status='approved' WHERE title LIKE 'Letter%'")
@@ -442,12 +516,12 @@ class FeedbackTest(PageTest):
         organize.apply(self.db, self.lib)
         self.pane("Groups", "Suggested moves")
         self.button("Move").click()
-        self.expect_text("#people", "No suggestions")
-        built_in = self.page.locator("#people details", has_text="Built-in document groups")
+        self.expect_text("#side", "No suggestions")
+        built_in = self.page.locator("#side details", has_text="Built-in document groups")
         built_in.locator("summary").click()
         health = built_in.locator(".group", has=self.page.get_by_text("Health", exact=True))
         self.assertIn("1 item", health.text_content())
-        self.button("Undo last").click()
+        self.page.locator("#undo").click()
         self.expect_text("#msg", "moved back to the previous group")
         self.page.wait_for_timeout(200)
         self.assertIn("0 items", health.text_content())
@@ -500,6 +574,105 @@ class FeedbackTest(PageTest):
         self.assertEqual(self.row("Letter 000")["status"], "skipped")
 
 
+class SideTest(PageTest):
+    """Setup opens beside the work, from the places where it is used."""
+
+    def new_group(self, name, about="Lease and rent"):
+        from playwright.sync_api import expect
+        self.page.locator("#menu .new").click()
+        self.expect_text("#side-title", "New group")
+        expect(self.page.locator("#g-name")).to_have_value(name)
+        self.page.locator("#g-about").fill(about)
+        self.button("Add and use here").click()
+        expect(self.page.locator("#side")).to_be_hidden()
+
+    def test_a_group_is_made_in_the_list_of_groups_of_an_item(self):
+        self.add(2)
+        page = self.open()
+        self.select("Invoice 000")
+        page.locator("#f-title").fill("Flat in March")
+        page.locator("#f-category").click()
+        page.keyboard.type("Rental Flat")
+        self.expect_text("#menu .new", "New group “Rental Flat”…")
+        self.new_group("Rental Flat")
+        self.assertEqual((page.locator("#f-category").input_value(), page.locator("#f-title").input_value(),
+                          page.evaluate("document.activeElement.id")), ("Rental Flat", "Flat in March", "f-category"))
+        self.assertEqual(self.row("Invoice 000")["category"], "Finance/Invoices")  # nothing is kept before Approve
+        self.button("Approve").click()
+        self.expect_title("Invoice 001")
+        row = self.row("Invoice 000")
+        self.assertEqual((row["title"], row["category"], row["status"]), ("Flat in March", "Rental Flat", "approved"))
+
+    def test_a_group_is_made_for_a_selection(self):
+        self.add(2)
+        page = self.open()
+        page.locator("#pick-all").click()
+        page.locator("#p-group").click()
+        page.keyboard.type("Rental Flat")
+        self.new_group("Rental Flat")
+        self.expect_text("#msg", "2 items now in Rental Flat")
+        self.assertEqual({r["category"] for r in self.db.execute("SELECT category FROM files")}, {"Rental Flat"})
+
+    def test_a_name_that_exists_is_used_and_a_missing_description_is_explained(self):
+        self.add(1)
+        page = self.open()
+        self.select("Invoice 000")
+        page.locator("#f-category").click()
+        page.locator("#menu .new").click()
+        page.locator("#g-name").fill("Rental Flat")
+        self.button("Add and use here").click()
+        self.expect_text("#msg", "escri")
+        self.assertTrue(page.locator("#side").is_visible())
+        page.locator("#g-name").fill("health")
+        self.button("Add and use here").click()
+        self.assertEqual(page.locator("#f-category").input_value(), "Health")
+
+    def test_a_pattern_changed_beside_an_item_changes_its_name_and_keeps_typed_text(self):
+        self.add(1)
+        page = self.open()
+        self.select("Invoice 000")
+        page.locator("#f-title").fill("Typed")
+        self.button("Name patterns…").click()
+        page.locator("#p-document").fill("{title}")
+        page.locator("#p-document").press("Enter")
+        self.expect_text("#msg", "Pattern saved")
+        page.wait_for_timeout(400)
+        page.keyboard.press("Escape")
+        self.assertEqual((page.locator("#side").is_visible(), page.locator("#f-title").input_value(),
+                          page.evaluate("document.activeElement.textContent")), (False, "Typed", "Name patterns…"))
+        self.assertEqual(page.locator("#f-file").input_value(), "Invoice_000")  # follows the pattern, as it was not typed
+        self.button("Save").click()
+        self.expect_text("#f-target", "/Typed.txt")
+
+    def test_a_rule_starts_from_the_item(self):
+        self.add(1)
+        self.db.execute("DELETE FROM tags")
+        self.db.executemany("INSERT INTO tags(file_id, facet, name) SELECT id, ?, ? FROM files", [("type", "invoice"), ("org", "acme")])
+        self.db.commit()
+        page = self.open()
+        self.select("Invoice 000")
+        self.button("Make a rule…").click()
+        from playwright.sync_api import expect
+        expect(page.locator("#rule-when")).to_have_value(re.compile("^(type:invoice org:acme|org:acme type:invoice)$"))
+        page.locator("#rule-folder").fill("Flat")
+        self.button("Add rule").click()
+        self.expect_text("#rules-now", "My rules (1)")
+        self.expect_text("#detail", "Flat/")
+
+    def test_the_panel_survives_a_reload_and_covers_a_narrow_window(self):
+        self.add(1)
+        for size in (WIDE, NARROW):
+            with self.subTest(size=size):
+                page = self.open(size, path="queue=approved&setup=groups")
+                self.expect_text("#side-title", "Groups")
+                self.expect_text("#view-title", "Approved")
+                page.reload()
+                self.expect_text("#side-title", "Groups")
+                self.assertEqual(page.evaluate("document.querySelector('main').inert"), size is NARROW)
+                self.button("Done").click()
+                self.assertEqual((page.evaluate("document.querySelector('main').inert"), "setup" in page.url), (False, False))
+
+
 class ReviewFlowTest(PageTest):
     def test_edit_approve_file_and_undo(self):
         self.add(2)
@@ -509,30 +682,89 @@ class ReviewFlowTest(PageTest):
         self.page.locator("#f-category").select_option("Health")
         self.button("Approve").click()
         self.expect_title("Invoice 001")
-        self.button("File approved").click()
+        self.button("Go to Approved").click()
+        self.button("Copy 1 item to library").click()
         self.expect_text("#msg", "1 copied into the library")
         f = self.row("Invoice 000")
         self.assertEqual((f["title"], f["status"], Path(f["library_path"]).parent), ("Hosting March", "applied", self.lib / "Health"))
         self.assertTrue(Path(f["library_path"]).is_file())
         self.page.wait_for_selector("#undo:enabled")
-        self.button("Undo last").click()
+        self.page.locator("#undo").click()
         self.expect_text("#msg", "1 taken out of the library. The copies are in _To Verify/Undone Copies")
-        self.assertEqual(self.count("analyzed"), 2)
+        self.assertEqual(self.count("approved"), 1)
+        self.expect_text("#undo", "Undo approving 1 item")
+        self.page.wait_for_selector("#undo:enabled")
+        self.page.locator("#undo").click()
+        self.expect_text("#msg", "1 item is as it was before")
+        f = self.row("Invoice 000")
+        self.assertEqual((f["title"], f["category"] == "Health", self.count("analyzed")), ("Invoice 000", False, 2))
         self.assertEqual(len(list((self.lib / organize.VERIFY / "Undone Copies").iterdir())), 1)
         self.assertEqual(len(list(self.src.iterdir())), 2)
+
+    def test_each_action_covers_what_the_list_shows(self):
+        self.add(3, confidence="high")
+        self.add(2, "Letter", confidence="high")
+        self.add(1, "Note", confidence="low")
+        page = self.open()
+        self.expect_text("#confident", "Approve 5 the AI is sure about…")
+        page.locator("#q").fill("letter")
+        self.expect_text("#confident", "Approve 2 the AI is sure about…")
+        self.expect_text("#view-text", "only the items you see here")
+        page.locator("#confident").click()
+        dialog = page.get_by_role("dialog")
+        self.expect_text("#plan-title", "Approve 2 items?")
+        self.assertEqual(dialog.locator(".list b").all_text_contents(), ["Letter 000", "Letter 001"])
+        self.button("Cancel", dialog).click()
+        self.assertEqual(self.count("approved"), 0)
+        self.approve_confident()
+        self.expect_text("#msg", "2 approved")
+        self.assertEqual({n for n, s in self.statuses().items() if s == "approved"}, {"Letter 000", "Letter 001"})
+        self.button("Go to Approved").click()
+        page.locator("#q").fill("001")
+        self.button("Copy 1 item to library").wait_for()
+        page.locator("#apply-mode").select_option("move")
+        self.button("Move 1 item to library").click()
+        self.expect_text("#msg", "1 moved into the library")
+        self.assertEqual({n: s for n, s in self.statuses().items() if n.startswith("Letter")}, {"Letter 000": "approved", "Letter 001": "applied"})
+        self.expect_text("#undo", "Undo moving 1 item")
+
+    def test_only_the_actions_of_the_open_list_are_shown(self):
+        self.add(1, confidence="high")
+        self.add(1, "Letter", status="approved")
+        self.add(1, "Photo", issue="damaged", issue_note="Cut short")
+        page = self.open()
+        expected = {"To review": ["confident"], "Approved": ["apply-mode", "apply"], "Problems": ["triage"], "In library": [], "All items": []}
+        shown = {}
+        for name in expected:
+            self.list(name)
+            page.wait_for_timeout(150)
+            shown[name] = page.evaluate("[...document.querySelectorAll('#actions > *')].filter(n=>n.checkVisibility()).map(n=>n.id)")
+        self.assertEqual(shown, expected)
+        page.locator("#nav button", has_text="Start").click()
+        self.expect_text("#people", "Choose a folder")
+        self.assertFalse(page.locator("#view").is_visible() or page.locator("#detail").is_visible())
+
+    def test_an_approval_can_be_taken_back(self):
+        self.add(1, status="approved")
+        self.open(path="queue=approved")
+        self.select("Invoice 000")
+        self.button("Back to review").click()
+        self.expect_text("#grid", "Nothing is approved")
+        self.assertEqual(self.statuses(), {"Invoice 000": "analyzed"})
 
     def test_set_aside_and_put_back(self):
         self.add(1, issue="damaged", issue_note="Cut short")
         original = self.src / "Invoice 000.txt"
         page = self.open()
-        self.button("Set aside…").click()
+        self.list("Problems")
+        self.button("Set aside problems and copies…").click()
         dialog = page.get_by_role("dialog")
         self.assertIn("Cut short", dialog.text_content())
         page.keyboard.press("Escape")
         self.assertTrue(original.exists())
         self.assertEqual(page.evaluate("document.activeElement.id"), "triage")
-        self.button("Set aside…").click()
-        self.button("Move them", dialog).click()
+        self.button("Set aside problems and copies…").click()
+        self.button("Set aside 1 item", dialog).click()
         self.expect_text("#msg", "1 set aside for checking")
         self.assertFalse(original.exists())
         page.locator("#nav button", has_text="Set aside").click()
@@ -541,17 +773,17 @@ class ReviewFlowTest(PageTest):
         self.assertTrue(original.exists())
 
     def test_hints_show_on_hover_and_keyboard_focus(self):
-        self.add(1)
+        self.add(1, confidence="high")
         page = self.open()
         page.locator("#confident").hover()
         self.expect_text("#tip:popover-open", "No files move yet")
         page.mouse.move(640, 700)
         page.wait_for_selector("#tip", state="hidden")
-        page.locator("#order").focus()
-        page.keyboard.press("Tab")
+        page.locator("#pick-all").focus()
+        page.keyboard.press("Shift+Tab")
         self.expect_text("#tip:popover-open", "No files move yet")
         self.select("Invoice 000")
-        unexplained = page.evaluate("[...document.querySelectorAll('header button,header select,aside button')]"
+        unexplained = page.evaluate("[...document.querySelectorAll('header button,#view button,#view select,#order,aside button')]"
                                     ".filter(n=>!n.dataset.hint||n.getAttribute('aria-description')!==n.dataset.hint).map(n=>n.textContent)")
         self.assertEqual(unexplained, [])
 
@@ -562,8 +794,9 @@ class DropdownTest(PageTest):
 
     def test_the_list_opens_beside_the_box_and_a_click_chooses(self):
         self.add(2)
-        page = self.open()
-        self.select("Invoice 000")
+        self.add(1, "Letter", status="approved")
+        page = self.open(path="queue=approved")
+        self.select("Letter 000")
         for selector in ("#order", "#apply-mode", "#f-category"):
             with self.subTest(selector):
                 page.locator(selector).click()
@@ -575,10 +808,27 @@ class DropdownTest(PageTest):
                 self.assertLessEqual(choices["y"] + choices["height"], WIDE["height"])
                 page.locator(selector).click()  # a second click closes it
                 page.wait_for_selector("#menu", state="hidden")
+        self.list("To review")
         page.locator("#order").click()
         page.locator("#menu").get_by_role("option", name="Oldest").click()
         self.assertEqual(page.locator("#order").input_value(), "oldest")
-        self.expect_text(".card:first-child", "Invoice 001")
+        self.expect_text(".cell:first-child", "Invoice 001")
+
+    def test_only_long_lists_have_a_search_field_and_it_fits_a_small_screen(self):
+        self.add(1)
+        page = self.open({"width": 320, "height": 560})
+        page.locator("#order").click()
+        page.wait_for_selector("#menu:popover-open")
+        self.assertFalse(page.locator("#menu-q").is_visible())
+        page.keyboard.press("Escape")
+        self.select("Invoice 000")
+        page.locator("#f-category").click()
+        self.assertTrue(page.locator("#menu-q").is_visible())
+        page.locator("#menu-q").fill("heal")
+        menu = self.box("#menu")
+        self.assertTrue(menu["x"] >= 0 and menu["x"] + menu["width"] <= 320 and menu["y"] >= 0 and menu["y"] + menu["height"] <= 560, menu)
+        page.locator("#menu").get_by_role("option", name="Health").click()
+        self.assertEqual(page.locator("#f-category").input_value(), "Health")
 
     def test_the_keyboard_chooses_and_letters_are_no_shortcuts(self):
         self.add(2)
@@ -587,7 +837,16 @@ class DropdownTest(PageTest):
         page.locator("#f-category").focus()
         page.keyboard.press("Enter")
         page.wait_for_selector("#menu:popover-open")
-        page.keyboard.type("heal")
+        self.assertEqual(page.evaluate("document.activeElement.id"), "menu-q")
+        page.keyboard.type("nothing like this")
+        self.expect_text("#menu-none", "No match for “nothing like this”")
+        page.keyboard.press("Enter")  # offers to make such a group, and makes nothing yet
+        self.button("Cancel").click()
+        self.assertEqual(page.evaluate("document.activeElement.id"), "f-category")
+        page.keyboard.press("Enter")
+        page.locator("#menu-q").fill("INSUR")
+        self.assertEqual({"insur" in t.lower() for t in page.locator("#menu [role=option]:not(.new)").all_text_contents()}, {True})
+        page.locator("#menu-q").fill("heal")
         page.keyboard.press("Enter")
         self.assertEqual(page.locator("#f-category").input_value(), "Health")
         self.assertEqual(page.evaluate("document.activeElement.id"), "f-category")
@@ -626,7 +885,7 @@ class StartTest(PageTest):
             box.uncheck()
         for task in tasks:
             self.page.get_by_role("checkbox", name=task).check()
-        self.button("Start", self.page.locator("#people")).click()
+        self.button("Read this folder").click()
 
     def in_folder(self):
         return sorted(p.name for p in self.src.iterdir())
@@ -644,7 +903,7 @@ class StartTest(PageTest):
         self.expect_text("#r-tabs", "Sort into folders (2)")
         self.assertEqual(page.locator("#r-tabs button").all_text_contents(),
                          ["Sort into folders (2)", "Rename files (3)", "Find duplicates and bad files (1)", "Tag for search (2)"])
-        for summary in page.locator(".task > div > details > summary").all():
+        for summary in page.locator(".tasks .task > div > details > summary").all():
             summary.click()
         for tab in page.locator("#r-tabs button").all():
             tab.click()
@@ -673,7 +932,7 @@ class StartTest(PageTest):
         self.assertEqual(self.in_folder(), ["2024_03_Web_hosting_invoice.txt", "b.txt"])
         self.expect_text("#r-tabs", "Rename files (1)")
         page.wait_for_selector("#undo:enabled")
-        self.button("Undo last").click()
+        self.page.locator("#undo").click()
         self.expect_text("#msg", "1 old name restored")
         self.assertEqual(self.in_folder(), ["a.txt", "b.txt"])
 
@@ -716,8 +975,87 @@ class StartTest(PageTest):
         self.expect_text("#settings-sort", "Servers (Documents): Hosting and domains")
         self.expect_text("#r-notes", "The groups have changed since 1 file was read")
         page.locator("#rename-document").fill("{nope}")
-        self.button("Start", page.locator("#people")).click()
+        self.button("Read this folder").click()
         self.expect_text("#msg", "Unknown part {nope}")
+
+    def test_a_rule_is_written_tried_and_used(self):
+        self.files("a.txt")
+        page = self.open()
+        self.begin("Sort into folders")
+        self.expect_text(".proposal", "Goes to")
+        self.side("Workflows")
+        page.locator("#rule-when").fill("org:acme")
+        page.locator("#rule-folder").fill("Flat/{nope}")
+        self.expect_text("#rule-try", "Unknown part {nope}")
+        page.locator("#rule-folder").fill("Flat/{yyyy}")
+        page.locator("#rule-name").fill("{yyyy}-{mm} {org}")
+        self.expect_text("#rule-try", "a.txt → Flat/2024/2024-03 acme.txt")
+        AccessibilityTest.scan(self, "rules")
+        self.button("Add rule").click()
+        self.expect_text("#rules-now", "My rules (1)")
+        self.button("Done").click()
+        self.expect_text("#s-rules", "1 rule of your own also applies")
+        self.expect_text(".proposal", "Goes to Flat/2024")
+        self.expect_text(".proposal", "Your rule: org:acme")
+        self.button("Copy 1 file into the library").click()
+        self.expect_text("#msg", "1 copied")
+        self.assertTrue((self.lib / "Flat/2024/2024-03 acme.txt").is_file())
+        self.button("See rules…").click()
+        self.button("Learn from in").wait_for()
+        self.button("Remove org:acme").click()
+        self.expect_text("#rules-now", "My rules (0)")
+
+    def test_a_group_is_made_for_a_proposal_and_settings_open_beside_it(self):
+        self.files("a.txt")
+        page = self.open()
+        self.begin("Sort into folders")
+        page.locator(".proposal select").click()
+        page.keyboard.type("Rental Flat")
+        page.locator("#menu .new").click()
+        page.locator("#g-about").fill("Lease and rent")
+        self.button("Add and use here").click()
+        self.expect_text(".proposal", "Goes to Rental Flat")
+        page.locator("#settings-sort summary", has_text="Settings").click()
+        self.expect_text("#settings-sort", "Rental Flat (Documents): Lease and rent")
+        page.locator("#settings-sort").get_by_role("button", name="Name patterns…").click()
+        page.locator("#side #p-document").fill("{title}")
+        page.locator("#side #p-document").press("Enter")
+        self.expect_text("#msg", "Pattern saved")
+        from playwright.sync_api import expect
+        expect(page.locator("#sort-document")).to_have_value("{title}")
+
+    def test_names_typed_twice_are_suggested_as_a_rule(self):
+        self.files("a.txt", "b.txt", "c.txt")
+        self.open()
+        self.begin("Rename files")
+        for name, typed in (("a.txt", "ACME 2024-03"), ("b.txt", "Acme  2024-03")):
+            self.page.get_by_label(f"New name of {name}").fill(typed)
+            self.page.get_by_label(f"New name of {name}").press("Enter")
+        self.expect_text("#r-notes", "Sorta noticed how you name")
+        self.button("See the suggested rules").click()
+        self.expect_text(".rule.tip", "name {org} {yyyy}-{mm}")
+        self.button("Add type:invoice").click()
+        self.expect_text("#rules-now", "My rules (1)")
+        self.button("Done").click()
+        self.expect_text(".proposal:has(.link:text-is('c.txt'))", "Your rule: type:invoice")
+
+    def test_a_workflow_is_saved_and_loaded(self):
+        rules.save(self.db, [{"when": "org:acme", "folder": "Flat"}])
+        page = self.open()
+        self.side("Workflows")
+        with page.expect_download() as saved:
+            page.locator("#flow-save").click()
+        packed = self.root / "work.json"
+        saved.value.save_as(packed)
+        self.button("Remove org:acme").click()
+        self.expect_text("#rules-now", "My rules (0)")
+        page.locator("#rules-form input[type=file]").set_input_files(packed)
+        self.expect_text("#rules-now", "My rules (1)")
+        self.expect_text("#msg", "Added 1 new rules")
+        packed.write_text("no json")
+        page.locator("#rules-form input[type=file]").set_input_files(packed)
+        self.expect_text("#msg", "not a Sorta workflow file")
+        self.assertEqual(len(rules.load(self.db)), 1)
 
     def test_naming_conflicts_are_highlighted(self):
         self.files("a.txt", "b.txt")
@@ -760,7 +1098,7 @@ class StartTest(PageTest):
             from playwright.sync_api import expect
             expect(page.locator("#s-folder")).to_have_value(str(self.src))
         page.locator("#s-folder").fill("/no/such/folder")
-        self.button("Start", page.locator("#people")).click()
+        self.button("Read this folder").click()
         self.expect_text("#msg", "There is no folder at /no/such/folder")
 
     def test_reading_can_be_stopped_and_a_missing_model_is_explained(self):
@@ -774,12 +1112,167 @@ class StartTest(PageTest):
             self.expect_text("#r-notes", "You stopped the reading")
         self.assertGreater(self.count("pending"), 0)
         with mock.patch.object(llm, "check", side_effect=llm.LLMUnavailable("Ollama is not reachable")):
-            self.button("Start", self.page.locator("#people")).click()
+            self.button("Read this folder").click()
             self.expect_text("#r-notes", "Ollama is not reachable")
 
     def test_support_link(self):
         link = self.open().get_by_role("link", name="Buy me a coffee")
         self.assertEqual(link.get_attribute("href"), "https://buymeacoffee.com/IvanZdanovich")
+
+
+class SelectionTest(PageTest):
+    def setUp(self):
+        super().setUp()
+        self.bin = self.root / "Trash"
+        self.bin.mkdir()
+
+        def discard(src):
+            return src.rename(self.bin / src.name)
+        patch = mock.patch.object(safety, "to_trash", autospec=True, side_effect=discard)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def pick(self, *titles):
+        for title in titles:
+            self.page.get_by_role("checkbox", name=f"Select {title}").click()
+
+    def test_a_selection_is_tagged_grouped_and_copied(self):
+        self.add(4)
+        page = self.open()
+        self.pick("Invoice 000")
+        page.get_by_role("checkbox", name="Select Invoice 002").click(modifiers=["Shift"])
+        self.expect_text("#total", "3 of 4 items selected")
+        page.locator("#p-tag").fill("topic:garden")
+        page.keyboard.press("Enter")
+        self.expect_text("#msg", "Tag added to 3 items")
+        page.locator("#p-group").click()
+        page.keyboard.type("health")
+        page.keyboard.press("Enter")
+        self.expect_text("#msg", "3 items now in Health")
+        self.button("Copy 3 to library").click()
+        self.expect_text("#msg", "3 copied into the library")
+        self.expect_text("#total", "Select all 1 item")
+        self.assertEqual(len(list((self.lib / "Health").iterdir())), 3)
+        self.assertEqual(self.statuses(), {"Invoice 000": "applied", "Invoice 001": "applied", "Invoice 002": "applied", "Invoice 003": "analyzed"})
+
+    def test_a_slow_count_never_leaves_actions_for_the_selection_before(self):
+        self.add(3)
+        page = self.open()
+        self.pick("Invoice 000")
+        self.button("Approve 1").wait_for()
+        page.route("**/api/selection", lambda route: (page.wait_for_timeout(500), route.continue_()))
+        self.pick("Invoice 001")
+        self.assertEqual(page.evaluate("[...document.querySelectorAll('#selection button')].filter(b=>!b.disabled).length"), 0)
+        page.locator("#p-tag").fill("topic:garden")
+        page.locator("#p-tag").press("Enter")
+        self.expect_text("#msg", "Tag added to 2 items")
+        self.button("Approve 2").wait_for()
+
+    def test_all_pages_can_be_selected_and_another_list_clears_it(self):
+        self.add(70)
+        page = self.open()
+        page.locator("#pick-all").click()
+        self.expect_text("#total", "70 of 70 items selected")
+        self.button("Skip 70").click()
+        self.expect_text("#msg", "70 skipped")
+        self.list("Skipped")
+        self.pick("Invoice 001")
+        self.expect_text("#total", "1 of 70")
+        page.locator("#q").fill("002")
+        self.expect_text("#total", "Select all 1 item")
+        self.assertFalse(page.locator("#selection").is_visible())
+
+    def test_originals_go_to_the_trash_and_come_back(self):
+        self.add(2, status="approved")
+        organize.apply(self.db, self.lib)
+        self.add(1, "Letter")
+        page = self.open(path="queue=all")
+        page.locator("#pick-all").click()
+        self.button("Move originals of 3 to Trash…").click()
+        dialog = page.get_by_role("dialog")
+        self.expect_text("#plan", "2 files with another copy")
+        self.expect_text("#plan", "1 file without another copy")
+        self.assertEqual(page.evaluate("document.activeElement.textContent"), "Cancel")
+        self.button("Move 2 files to Trash", dialog).wait_for()
+        dialog.get_by_role("checkbox").check()
+        self.button("Move 3 files to Trash", dialog).wait_for()
+        dialog.get_by_role("checkbox").uncheck()
+        self.button("Move 2 files to Trash", dialog).click()
+        self.expect_text("#msg", "2 files moved to the Trash")
+        self.assertEqual([p.name for p in self.src.iterdir()], ["Letter 000.txt"])
+        page.wait_for_selector("#undo:enabled")
+        page.locator("#undo").click()
+        self.expect_text("#msg", "2 put back from the Trash")
+        self.assertEqual(len(list(self.src.iterdir())), 3)
+
+    def test_only_files_stay_unless_the_box_is_ticked(self):
+        self.add(1)
+        page = self.open()
+        self.select("Invoice 000")
+        self.button("Original to Trash…").click()
+        self.assertTrue(page.locator("#t-go").is_disabled())
+        page.locator("#t-alone").check()
+        self.button("Move 1 file to Trash").click()
+        self.expect_text("#msg", "1 file moved to the Trash")
+        self.list("In Trash")
+        self.expect_text("#grid", "Invoice 000")
+
+    def test_set_aside_files_can_be_thrown_away_together(self):
+        self.add(2)
+        page = self.open()
+        page.locator("#pick-all").click()
+        self.button("Set aside 2").click()
+        self.expect_text("#msg", "2 set aside")
+        page.locator("#nav button", has_text="Set aside").click()
+        self.button("Move all 2 to Trash…").click()
+        page.locator("#t-alone").check()
+        self.button("Move 2 files to Trash").click()
+        self.expect_text("#people h3", "Set aside (0)")
+        self.assertEqual(len(list(self.bin.iterdir())), 2)
+
+    def test_new_names_are_shown_before_renaming(self):
+        self.add(2)
+        self.open()
+        self.pick("Invoice 000")
+        self.button("Rename 1…").click()
+        self.expect_text("#plan", "Now Invoice 000.txt")
+        self.button("Rename 1 file").click()
+        self.expect_text("#msg", "1 renamed")
+        self.assertEqual(sorted(p.name for p in self.src.iterdir())[1], "Invoice 001.txt")
+
+    def test_decisions_are_undone_step_by_step(self):
+        self.add(3)
+        page = self.open()
+        page.locator("#pick-all").click()
+        self.button("Approve 3").click()
+        self.expect_text("#undo", "Undo approving 3 items")
+        self.list("Approved")
+        self.select("Invoice 000")
+        page.locator("#f-title").fill("My title")
+        self.button("Save").click()
+        self.expect_text("#undo", "Undo changes to 1 item")
+        page.locator("#f-title").press("ControlOrMeta+z")  # undoes typing, not the step
+        self.expect_text("#undo", "Undo changes to 1 item")
+        page.reload()
+        self.select("My title")
+        page.locator("#view-title").click()
+        page.keyboard.press("ControlOrMeta+z")
+        self.expect_text("#msg", "1 item is as it was before")
+        self.expect_title("Invoice 000")
+        page.wait_for_selector("#undo:enabled")
+        page.locator("#undo").click()
+        self.expect_text("#msg", "3 items are as they were before")
+        self.assertEqual(self.count("analyzed"), 3)
+
+    def test_the_keyboard_selects_and_clears(self):
+        self.add(2)
+        page = self.open()
+        page.keyboard.press("j")
+        self.expect_title("Invoice 000")
+        page.keyboard.press("x")
+        self.expect_text("#total", "1 of 2 items selected")
+        page.keyboard.press("Escape")
+        self.expect_text("#total", "Select all 2 items")
 
 
 class AccessibilityTest(PageTest):
@@ -797,15 +1290,31 @@ class AccessibilityTest(PageTest):
         self.scan("list")
         self.select("Letter 000")
         self.scan("details")
-        self.button("Set aside…").click()
+        page.locator("#f-category").click()
+        self.scan("list with a search field")
+        page.keyboard.press("Escape")
+        page.locator("#pick-all").click()
+        page.wait_for_selector("#p-trash")
+        self.scan("selection")
+        page.locator("#p-trash").click()
+        page.wait_for_selector("dialog[open]")
+        self.scan("Trash question")
+        page.keyboard.press("Escape")
+        self.list("Problems")
+        self.scan("problems")
+        self.button("Set aside problems and copies…").click()
         page.wait_for_selector("dialog[open]")
         self.scan("dialog")
-        self.button("Close").click()
-        for name in ("Start", "People (faces)", "Groups", "File names"):
-            page.locator("#nav button", has_text=name).click()
-            page.wait_for_selector("#people h3")
+        self.button("Cancel").click()
+        self.list_pane("Start")
+        page.wait_for_selector("#people h3")
+        self.scan("Start")
+        for name in ("People (faces)", "Groups", "File names", "Workflows"):
+            self.side(name)
+            page.wait_for_selector("#side-body h3")
             page.wait_for_timeout(100)
             self.scan(name)
+        self.list("To review")
         page.locator("#order").click()
         page.wait_for_selector("#menu:popover-open")
         self.scan("open list")

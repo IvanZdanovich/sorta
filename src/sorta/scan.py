@@ -151,7 +151,7 @@ def _register_folder(db, folder: Path) -> str:
     row = db.execute("SELECT id FROM files WHERE sha256=?", (digest,)).fetchone()
     if row:
         file_id, result = row["id"], "duplicate"
-        db.execute("UPDATE files SET status='pending' WHERE id=? AND status='quarantined'", (file_id,))
+        db.execute("UPDATE files SET status='pending' WHERE id=? AND status IN ('quarantined','trashed')", (file_id,))
     else:
         file_id = db.execute(
             "INSERT INTO files(sha256,size,mtime,name,ext,kind) VALUES(?,?,?,?,?,?)",
@@ -172,7 +172,7 @@ def _register_folder(db, folder: Path) -> str:
         if old_child and not old_child["library_path"]:
             has_other = db.execute("SELECT 1 FROM paths WHERE file_id=?", (old_child["id"],)).fetchone()
             if not has_other:
-                has_ops = db.execute("SELECT 1 FROM ops WHERE file_id=? AND undone=0", (old_child["id"],)).fetchone()
+                has_ops = db.execute("SELECT 1 FROM ops WHERE file_id=? AND undone=0 AND action<>'edit'", (old_child["id"],)).fetchone()
                 if old_child["status"] == "pending" and not has_ops:
                     store.delete_file(db, old_child["id"])
                 elif old_child["status"] == "approved":
@@ -182,7 +182,7 @@ def _register_folder(db, folder: Path) -> str:
     if known:
         old = store.get(db, known["file_id"])
         others = db.execute("SELECT 1 FROM paths WHERE file_id=?", (old["id"],)).fetchone()
-        if not others and not old["library_path"] and old["status"] != "quarantined":
+        if not others and not old["library_path"] and old["status"] not in ("quarantined", "trashed"):
             store.delete_file(db, old["id"])
     return result
 
@@ -202,7 +202,7 @@ def _register(db, path: Path) -> str:
     if row:
         file_id, result = row["id"], "duplicate"
         # Set-aside content turned up again somewhere: look at it afresh.
-        db.execute("UPDATE files SET status='pending' WHERE id=? AND status='quarantined'", (file_id,))
+        db.execute("UPDATE files SET status='pending' WHERE id=? AND status IN ('quarantined','trashed')", (file_id,))
     else:
         file_id = db.execute(
             "INSERT INTO files(sha256,size,mtime,name,ext,kind) VALUES(?,?,?,?,?,?)",
@@ -215,6 +215,6 @@ def _register(db, path: Path) -> str:
     if known:  # content at this path changed: drop the old version if nothing else refers to it
         old = store.get(db, known["file_id"])
         others = db.execute("SELECT 1 FROM paths WHERE file_id=?", (old["id"],)).fetchone()
-        if not others and not old["library_path"] and old["status"] != "quarantined":
+        if not others and not old["library_path"] and old["status"] not in ("quarantined", "trashed"):
             store.delete_file(db, old["id"])
     return result
