@@ -1,4 +1,4 @@
-"""End-to-end check on a real Mac with Ollama: invented files in, real helper, real model, real Finder tags.
+"""End-to-end check on a real Mac with the default model: invented files in, real helper, real model, real Finder tags.
 
 SORTA_LIVE_EVAL=1 PYTHONPATH=src python3 -m unittest tests.test_live -v
 """
@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from sorta import analyze, llm, organize, scan
+from sorta import analyze, llama, llm, organize, scan
 from sorta import db as store
 
 HERE = Path(__file__).parent / "live"
@@ -34,9 +34,10 @@ EXPECTED = {  # name: (category, date, issue)
 
 
 @unittest.skipUnless(os.environ.get("SORTA_LIVE_EVAL") == "1" and sys.platform == "darwin",
-                     "Set SORTA_LIVE_EVAL=1 on a Mac with Ollama running")
+                     "Set SORTA_LIVE_EVAL=1 on a Mac with the default model downloaded")
 class LiveMacTest(unittest.TestCase):
     def test_sort_file_tag_and_undo(self):
+        self.addCleanup(llama.stop)
         llm.check()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

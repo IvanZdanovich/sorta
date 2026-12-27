@@ -12,7 +12,7 @@ from sorta import db as store
 ANSWER = {"title": "ACME web hosting", "summary": "Hosting invoice.", "category": "Finance/Invoices", "type": "invoice",
           "topics": ["hosting"], "organizations": ["ACME"], "people": [], "places": [], "date": "2024-03-12",
           "keywords": [], "confidence": "high"}
-FILED = "Finance - Invoices/2024_03_invoice_acme.txt"
+FILED = "Finance - Invoices/2024_03_ACME_web_hosting_invoice.txt"
 
 
 class OrganizeCommandTest(unittest.TestCase):

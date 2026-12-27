@@ -195,7 +195,7 @@ class FolderSupportTest(unittest.TestCase):
         pack_target = organize.target_for(self.db, rows["acme_pack"], groups)
         self.assertEqual(inv_target.parts[0], "2024")
         self.assertEqual(len(inv_target.parts), 2)
-        self.assertIn("Invoices", inv_target.name)
+        self.assertTrue(inv_target.name.endswith("_invoice.txt"))
         self.assertEqual(pack_target.parts[0], "2024")
         self.assertEqual(len(pack_target.parts), 2)
         self.assertIn("Finance - Invoices", pack_target.name)

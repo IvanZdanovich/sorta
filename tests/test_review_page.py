@@ -14,7 +14,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from unittest import mock
 
-from sorta import analyze, faces, names, organize, safety, scan, server
+from sorta import analyze, faces, folder_job, llama, llm, names, organize, safety, scan, server
 from sorta import db as store
 
 HAVE_PLAYWRIGHT = all(importlib.util.find_spec(name) for name in ("playwright", "axe_playwright_python"))
@@ -380,7 +380,7 @@ class NavigationTest(PageTest):
         fits("details")
         self.button("Back").click()
         self.button("Filters").click()
-        for name in ("People (faces)", "Groups", "File names"):
+        for name in ("Start", "People (faces)", "Groups", "File names"):
             page.locator("#nav button", has_text=name).click()
             page.wait_for_selector("#people h3")
             page.wait_for_timeout(100)
@@ -412,7 +412,7 @@ class FeedbackTest(PageTest):
             self.expect_text("#msg", "of 12")
             expect(page.locator("#msg")).not_to_contain_text("of 12")
         self.assertEqual(self.count("applied"), 12)
-        self.expect_text("#nav button:nth-of-type(3)", "12")
+        self.expect_text("#nav button:has-text('Filed')", "12")
 
     def test_undo_refreshes_the_open_pane_and_keeps_typed_text(self):
         self.add(2, status="approved")
@@ -480,7 +480,7 @@ class FeedbackTest(PageTest):
         self.expect_text("#detail", "Date (from the file's change date)")
         self.assertEqual(self.button("Show in Finder" if sys.platform == "darwin" else "Show in folder").count(), 1)
         self.pane("File names", "Folders")
-        self.assertEqual(page.locator("#layout-axis option").all_text_contents(), ["One per group", "One per year"])
+        self.assertEqual(page.locator("#layout-axis option").all_text_contents(), ["One per group", "One per year", "One per month", "One per type, such as Contract", "One per person", "One per place"])
         page.locator("#layout-axis").select_option("year")
         self.button("Save folders").click()
         self.expect_text("#msg", "one per year")
@@ -556,6 +556,232 @@ class ReviewFlowTest(PageTest):
         self.assertEqual(unexplained, [])
 
 
+class DropdownTest(PageTest):
+    def box(self, selector):
+        return self.page.locator(selector).bounding_box()
+
+    def test_the_list_opens_beside_the_box_and_a_click_chooses(self):
+        self.add(2)
+        page = self.open()
+        self.select("Invoice 000")
+        for selector in ("#order", "#apply-mode", "#f-category"):
+            with self.subTest(selector):
+                page.locator(selector).click()
+                page.wait_for_selector("#menu:popover-open")
+                control, choices = self.box(selector), self.box("#menu")
+                self.assertTrue(choices["y"] >= control["y"] + control["height"] or choices["y"] + choices["height"] <= control["y"])
+                self.assertAlmostEqual(choices["x"], control["x"], delta=1)
+                self.assertGreaterEqual(choices["width"], control["width"] - 1)
+                self.assertLessEqual(choices["y"] + choices["height"], WIDE["height"])
+                page.locator(selector).click()  # a second click closes it
+                page.wait_for_selector("#menu", state="hidden")
+        page.locator("#order").click()
+        page.locator("#menu").get_by_role("option", name="Oldest").click()
+        self.assertEqual(page.locator("#order").input_value(), "oldest")
+        self.expect_text(".card:first-child", "Invoice 001")
+
+    def test_the_keyboard_chooses_and_letters_are_no_shortcuts(self):
+        self.add(2)
+        page = self.open()
+        self.select("Invoice 000")
+        page.locator("#f-category").focus()
+        page.keyboard.press("Enter")
+        page.wait_for_selector("#menu:popover-open")
+        page.keyboard.type("heal")
+        page.keyboard.press("Enter")
+        self.assertEqual(page.locator("#f-category").input_value(), "Health")
+        self.assertEqual(page.evaluate("document.activeElement.id"), "f-category")
+        page.keyboard.press("ArrowDown")
+        page.keyboard.type("a")
+        page.keyboard.press("Escape")
+        self.assertEqual(page.locator("#f-category").input_value(), "Health")
+        self.assertEqual(self.count("approved"), 0)
+        self.answer(accept=False)  # the choice counts as an edit
+        page.locator(".card", has_text="Invoice 001").click()
+        self.assertEqual(len(self.asked), 1)
+
+
+class StartTest(PageTest):
+    """Folder, then task, with an invented model that knows what each file is."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(llm.configure, None)
+
+        def reply(system, prompt, images, schema):
+            return {"title": "Web hosting", "summary": "Hosting", "category": "Finance/Invoices", "type": "invoice", "topics": [],
+                    "organizations": ["ACME"], "people": [], "places": [], "date": "2024-03-12", "keywords": [], "confidence": "high"}
+        for name, value in (("check", None), ("ask", reply)):
+            patch = mock.patch.object(llm, name, value or (lambda: None))
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def files(self, *names):
+        for n, name in enumerate(names):
+            (self.src / name).write_text(f"Invoice 2024-03-12 ACME number {n}")
+
+    def begin(self, *tasks):
+        self.page.locator("#s-folder").fill(str(self.src))
+        for box in self.page.locator(".task > label input").all():
+            box.uncheck()
+        for task in tasks:
+            self.page.get_by_role("checkbox", name=task).check()
+        self.button("Start", self.page.locator("#people")).click()
+
+    def in_folder(self):
+        return sorted(p.name for p in self.src.iterdir())
+
+    def expect_value(self, label, value):
+        from playwright.sync_api import expect
+        expect(self.page.get_by_label(label)).to_have_value(value)
+
+    def test_several_tasks_in_one_run_each_have_their_list(self):
+        self.files("a.txt", "b.txt")
+        (self.src / "a copy.txt").write_bytes((self.src / "a.txt").read_bytes())
+        page = self.open()
+        self.expect_text("#people", "1. Choose a folder")
+        self.begin("Sort into folders", "Rename files", "Find duplicates", "Tag for search")
+        self.expect_text("#r-tabs", "Sort into folders (2)")
+        self.assertEqual(page.locator("#r-tabs button").all_text_contents(),
+                         ["Sort into folders (2)", "Rename files (3)", "Find duplicates and bad files (1)", "Tag for search (2)"])
+        for summary in page.locator(".task > div > details > summary").all():
+            summary.click()
+        for tab in page.locator("#r-tabs button").all():
+            tab.click()
+            AccessibilityTest.scan(self, tab.text_content())
+        self.button("Find duplicates and bad files (1)").click()
+        self.button("Set 1 file aside").click()
+        self.expect_text("#msg", "1 set aside")
+        self.assertEqual(self.in_folder(), ["a.txt", "b.txt"])
+        self.button("Rename files (2)").click()
+        self.button("Rename 2 files").click()
+        self.expect_text("#msg", "2 renamed")
+        self.button("Sort into folders (2)").click()
+        self.button("Copy 2 files into the library").click()
+        self.expect_text("#msg", "2 copied")
+        self.expect_text("#r-list", "Nothing left to sort")
+        self.assertEqual(len(list((self.lib / "Finance - Invoices").iterdir())), 2)
+
+    def test_renaming_in_place_and_undo(self):
+        self.files("a.txt", "b.txt")
+        page = self.open()
+        self.begin("Rename files")
+        self.expect_text("#r-tabs", "Rename files (2)")
+        page.get_by_label("Include b.txt").uncheck()
+        self.button("Rename 1 file").click()
+        self.expect_text("#msg", "1 renamed")
+        self.assertEqual(self.in_folder(), ["2024_03_Web_hosting_invoice.txt", "b.txt"])
+        self.expect_text("#r-tabs", "Rename files (1)")
+        page.wait_for_selector("#undo:enabled")
+        self.button("Undo last").click()
+        self.expect_text("#msg", "1 old name restored")
+        self.assertEqual(self.in_folder(), ["a.txt", "b.txt"])
+
+    def test_a_proposal_can_be_looked_into_and_changed(self):
+        self.files("a.txt")
+        page = self.open()
+        self.begin("Sort into folders", "Rename files")
+        self.expect_value("New name of a.txt", "2024_03_Web_hosting_invoice")
+        self.button("a.txt").click()
+        self.expect_title("Web hosting")
+        self.expect_text("#detail", "Invoice 2024-03-12 ACME number 0")
+        page.locator("#f-title").fill("Serwer w Krakowie")  # a change in the details reaches the list
+        self.button("Save").click()
+        self.expect_value("New name of a.txt", "2024_03_Serwer_w_Krakowie_invoice")
+        page.get_by_label("Group of a.txt").click()
+        page.locator("#menu").get_by_role("option", name="Health").click()
+        self.expect_text("#r-list", "Goes to Health")
+        page.get_by_label("New name of a.txt").fill("Moja nazwa.txt")
+        self.button("Copy 1 file into the library").click()  # the typed name counts without leaving the field first
+        self.expect_text("#msg", "1 copied")
+        self.assertEqual([p.name for p in (self.lib / "Health").iterdir()], ["Moja nazwa.txt"])
+
+    def test_settings_change_the_proposals(self):
+        self.files("a.txt")
+        page = self.open()
+        self.begin("Sort into folders", "Rename files")
+        self.expect_text("#r-list", "Goes to Finance - Invoices")
+        page.locator("#settings-sort summary").first.click()
+        page.locator("#c-layout").click()
+        page.locator("#menu").get_by_role("option", name="One per month").click()
+        self.expect_text("#r-list", "Goes to 2024-03")
+        page.locator("#settings-rename summary").first.click()
+        page.locator("#rename-document").fill("{title}_{yyyy}")
+        page.locator("#rename-document").press("Tab")
+        self.expect_value("New name of a.txt", "Web_hosting_2024")
+        self.assertEqual(page.locator("#sort-document").input_value(), "{title}_{yyyy}")
+        page.get_by_label("Name of the new group").fill("Servers")
+        page.get_by_label("What belongs in the new group").fill("Hosting and domains")
+        self.button("Add group").click()
+        self.expect_text("#settings-sort", "Servers (Documents): Hosting and domains")
+        self.expect_text("#r-notes", "The groups have changed since 1 file was read")
+        page.locator("#rename-document").fill("{nope}")
+        self.button("Start", page.locator("#people")).click()
+        self.expect_text("#msg", "Unknown part {nope}")
+
+    def test_naming_conflicts_are_highlighted(self):
+        self.files("a.txt", "b.txt")
+        (self.src / "sub").mkdir()
+        (self.src / "sub" / "a.txt").write_text("Entirely different words are written in this one")
+        page = self.open()
+        self.begin("Rename files", "Find duplicates")
+        self.expect_text("#r-list", "2 files with a naming conflict")
+        self.expect_text(".proposal:has(.link:text-is('b.txt'))", "Wants the same new name as a.txt. A code keeps the names apart")
+        self.button("Show only these").click()
+        self.assertEqual(page.locator(".proposal").count(), 2)
+        self.button("Find duplicates and bad files (1)").click()
+        self.expect_text(".proposal .clash", "Same name as")
+        self.button("Tick all").click()  # only shown, so there is nothing to set aside
+        self.assertTrue(self.button("Set 0 files aside").is_disabled())
+
+    def test_the_model_can_be_chosen(self):
+        page = self.open()
+        with mock.patch.object(llm, "models", return_value=[llama.MODEL, "tiny:latest"]), mock.patch.object(llm, "sees_pictures", return_value=False):
+            page.locator("#ai-now").click()
+            self.button("Check again").click()
+            self.expect_text("#ai-now", f"AI model: {llama.MODEL} (llama.cpp)")
+            page.locator("#ai-model").select_option("tiny:latest")
+            self.expect_text("#ai-now", "AI model: tiny:latest (llama.cpp)")
+            self.expect_text("#ai-form", "cannot see pictures")
+            page.locator("#ai-url").fill("http://example.com")
+            page.locator("#ai-url").press("Tab")
+            self.expect_text("#msg", "Give an address on this computer")
+            self.assertEqual(store.setting(self.db, "ai")["model"], "tiny:latest")
+
+    def test_the_folder_window_fills_the_field_and_mistakes_are_explained(self):
+        with mock.patch.object(folder_job, "can_choose", return_value=False):
+            page = self.open()
+            page.locator("#s-folder").wait_for()
+            self.assertEqual(self.button("Choose…").count(), 0)  # as on a computer without a folder window
+        self.enterContext(mock.patch.object(folder_job, "can_choose", return_value=True))
+        page.reload()
+        with mock.patch.object(folder_job, "choose", return_value=str(self.src)):
+            self.button("Choose…").click()
+            from playwright.sync_api import expect
+            expect(page.locator("#s-folder")).to_have_value(str(self.src))
+        page.locator("#s-folder").fill("/no/such/folder")
+        self.button("Start", page.locator("#people")).click()
+        self.expect_text("#msg", "There is no folder at /no/such/folder")
+
+    def test_reading_can_be_stopped_and_a_missing_model_is_explained(self):
+        self.files(*(f"{n}.txt" for n in range(8)))
+        ask = llm.ask
+        with mock.patch.object(llm, "ask", lambda *a: (time.sleep(0.4), ask(*a))[1]):
+            self.open()
+            self.begin("Tag for search")
+            self.expect_text("#w-title", "of 8")
+            self.button("Stop").click()
+            self.expect_text("#r-notes", "You stopped the reading")
+        self.assertGreater(self.count("pending"), 0)
+        with mock.patch.object(llm, "check", side_effect=llm.LLMUnavailable("Ollama is not reachable")):
+            self.button("Start", self.page.locator("#people")).click()
+            self.expect_text("#r-notes", "Ollama is not reachable")
+
+    def test_support_link(self):
+        link = self.open().get_by_role("link", name="Buy me a coffee")
+        self.assertEqual(link.get_attribute("href"), "https://buymeacoffee.com/IvanZdanovich")
+
+
 class AccessibilityTest(PageTest):
     def scan(self, what):
         from axe_playwright_python.sync_playwright import Axe
@@ -575,11 +801,15 @@ class AccessibilityTest(PageTest):
         page.wait_for_selector("dialog[open]")
         self.scan("dialog")
         self.button("Close").click()
-        for name in ("People (faces)", "Groups", "File names"):
+        for name in ("Start", "People (faces)", "Groups", "File names"):
             page.locator("#nav button", has_text=name).click()
             page.wait_for_selector("#people h3")
             page.wait_for_timeout(100)
             self.scan(name)
+        page.locator("#order").click()
+        page.wait_for_selector("#menu:popover-open")
+        self.scan("open list")
+        page.keyboard.press("Escape")
         page = self.open(NARROW, color_scheme=scheme)
         self.scan("narrow list")
         self.select("Invoice 000")

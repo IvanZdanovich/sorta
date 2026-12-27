@@ -7,7 +7,7 @@ Written 2026-12-26. Ordered by what protects or helps the user most; each item s
 | What | How |
 | --- | --- |
 | Swift helper: PDF text, OCR, EXIF, GPS, video dates and frames, locked and damaged files | `tests/test_live.py` on macOS 27, Apple Silicon |
-| Sorting with `gemma4:e4b`, filing, Finder tags as macOS reads them, undo | same test; 8 invented files |
+| Sorting with Gemma 4 E4B, filing, Finder tags as macOS reads them, undo | same test; 8 invented files |
 | Review page in Chromium: approve, edit, file, set aside, undo, narrow windows, axe scan in light and dark | `tests/test_review_page.py` in CI |
 | Linux: PDFs, pictures, videos, OCR, then sorting with the same model | `tests/test_media.py` in CI; `sorta organize` by hand in a Debian container |
 
@@ -16,8 +16,8 @@ or with a screen reader, Intel Macs, and video formats other than H.264.
 
 ## 1. Measure sorting quality
 
-`evals/` holds 119 labelled cases. With `gemma4:e4b`, 117 land in the right group and none of the 75 marked "high"
-confidence is wrong ([results and their limits](../evals/README.md)). They are invented and tidier than real files, so:
+`evals/` holds 119 labelled cases. With the default model, 115 land in the right group and 2 of the 43 marked "high"
+confidence are wrong ([results and their limits](../evals/README.md)). They are invented and tidier than real files, so:
 
 - **Trial on a real folder.** Copy mode, a few hundred files, noting each correction. *Done when* the corrections are
   sorted by cause and the frequent causes are in the evaluation set.

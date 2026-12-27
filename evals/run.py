@@ -8,6 +8,7 @@ import json
 import shutil
 import sys
 import tempfile
+import time
 import tomllib
 from collections import defaultdict
 from pathlib import Path
@@ -85,12 +86,14 @@ def main() -> int:
         db = store.connect(root / "lib" / ".sorta")
         try:
             scan.scan(db, [root / "in"], root / "lib")
+            began = time.monotonic()
             analyze.analyze(db, root / "lib" / ".sorta", progress=lambda n, total, f: print(f"\r{n}/{total}", end="", file=sys.stderr, flush=True))
+            seconds = time.monotonic() - began
             print(file=sys.stderr)
             results = [judge(chosen[r["name"]], r) for r in db.execute("SELECT * FROM files ORDER BY id")]
         finally:
             db.close()
-    print(f"{llm._model()}, {len(results)} cases")
+    print(f"{llm.model_name()} in {llm.label()}, {len(results)} cases, {seconds / len(results):.1f} s per file")
     report(results)
     if args.json:
         args.json.write_text(json.dumps(results, indent=1, ensure_ascii=False))

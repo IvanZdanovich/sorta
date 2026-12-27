@@ -18,7 +18,10 @@ CREATE TABLE IF NOT EXISTS files(
   kept INTEGER NOT NULL DEFAULT 0,  -- the user looked and wants it, so never flag it again
   dhash TEXT NOT NULL DEFAULT '', faces_scanned INTEGER NOT NULL DEFAULT 0,
   proposed TEXT NOT NULL DEFAULT '', proposed_note TEXT NOT NULL DEFAULT '',  -- suggested new group
-  declined TEXT NOT NULL DEFAULT '');  -- groups the user said no to, one per line
+  declined TEXT NOT NULL DEFAULT '',  -- groups the user said no to, one per line
+  custom_name TEXT NOT NULL DEFAULT '',  -- a file name typed by the user, used instead of the pattern
+  read_with TEXT NOT NULL DEFAULT '',  -- fingerprint of the instructions and groups the AI had
+  edited INTEGER NOT NULL DEFAULT 0);  -- the user corrected it, so it is not read again unasked
 CREATE INDEX IF NOT EXISTS files_status ON files(status);
 CREATE TABLE IF NOT EXISTS paths(
   path TEXT PRIMARY KEY, file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
@@ -60,7 +63,7 @@ def connect(state_dir: Path) -> sqlite3.Connection:
     db.executescript(SCHEMA)
     text, number = "TEXT NOT NULL DEFAULT ''", "INTEGER NOT NULL DEFAULT 0"
     for table, columns in (("files", dict(issue=text, issue_note=text, kept=number, dhash=text, faces_scanned=number,
-                                          proposed=text, proposed_note=text, declined=text)), ("ops", dict(note=text))):
+                                          proposed=text, proposed_note=text, declined=text, custom_name=text, read_with=text, edited=number)), ("ops", dict(note=text))):
         have = {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}
         for name in columns.keys() - have:  # catalogue made by an earlier version
             db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {columns[name]}")
@@ -71,6 +74,17 @@ def connect(state_dir: Path) -> sqlite3.Connection:
             reindex(db, file_id)
         db.commit()
     return db
+
+
+def setting(db, key, default=None):
+    """A remembered choice, stored as JSON."""
+    row = db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return json.loads(row["value"]) if row else default
+
+
+def save_setting(db, key, value):
+    db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, json.dumps(value)))
+    db.commit()
 
 
 def get(db, file_id):

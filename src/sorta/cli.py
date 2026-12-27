@@ -1,15 +1,18 @@
 """Command line interface."""
 import argparse
+import contextlib
 import importlib.util
 import os
 import shutil
+import signal
 import sys
+import threading
 import webbrowser
 from pathlib import Path
 
 from . import __version__
 from . import db as store
-from . import faces, groups, llm, names, organize, scan, search
+from . import faces, groups, llama, llm, names, organize, scan, search
 from .analyze import analyze
 from .extract import ExtractError, MediaHelper, build_helper
 from .native import media
@@ -57,13 +60,6 @@ def _errors(result) -> int:
     return 1 if result["errors"] else 0
 
 
-def _under(db, roots: list[Path]) -> set[int]:
-    """Items with an original in one of these files or folders."""
-    roots = [Path(root).expanduser().resolve() for root in roots]
-    return {r["file_id"] for r in db.execute("SELECT path, file_id FROM paths")
-            if any(Path(r["path"]).is_relative_to(root) for root in roots)}
-
-
 def _confirmed(question: str) -> bool:
     try:
         return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
@@ -76,7 +72,7 @@ def _organize(db, library: Path, state: Path, args):
     """Scan, analyze, show the plan and file it after one confirmation. Only touches items from the given folders."""
     _scan(db, library, args.paths, auto_folders=not args.no_auto_folders, as_folders=args.folders)
     _analyze(db, state, not args.no_llm, following="")
-    inside, known = _under(db, args.paths), groups.Groups(db)
+    inside, known = scan.inside(db, args.paths), groups.Groups(db)
     waiting = [f for f in db.execute("SELECT * FROM files WHERE status IN ('analyzed','approved') ORDER BY date, name, id")
                if f["id"] in inside]
     ready = [f for f in waiting if f["status"] == "approved" or not f["issue"] and (args.all or f["confidence"] == "high")]
@@ -132,10 +128,30 @@ def _faces(db, library, state, args):
         helper.close()
 
 
+def _ai(db, args):
+    if any(value is not None for value in (args.provider, args.url, args.model)):
+        saved = store.setting(db, "ai", {})
+        before = saved.get("provider") or llm.current()["provider"]
+        moved = args.provider and args.provider != before
+        choice = llm.checked(args.provider or before,
+                             *((given if given is not None else "" if moved else saved.get(key, "")) for key, given in (("url", args.url), ("model", args.model))))
+        store.save_setting(db, "ai", choice)
+        llm.configure(choice)
+    now = llm.current()
+    print(f"{llm.label()} at {now['url']}, model {now['model'] or 'the one that is loaded'}")
+    for key, value in llm.fixed().items():
+        print(f"The {key} is set to {value} by an environment variable")
+    if args.download:
+        if not llm.managed():
+            raise ValueError("Sorta downloads models only for the llama.cpp server that it starts itself")
+        llama.download(now["model"])
+    print("Models: " + (", ".join(llm.models()) or "none yet. Get one with: sorta ai --download"))
+
+
 def _doctor():
     ok, mac = True, sys.platform == "darwin"
     extraction = ("Media helper (OCR, video frames)", build_helper) if mac else ("Pictures and PDFs", media.check)
-    for label, check in (extraction, (f"Ollama model {llm.MODEL}", llm.check)):
+    for label, check in (extraction, (f"Model {llm.current()['model'] or ''} in {llm.label()}".replace("  ", " "), llm.check)):
         try:
             check()
             print(f"ok    {label}")
@@ -209,6 +225,11 @@ def parser():
     c.add_argument("--dry-run", action="store_true")
     c = add("layout", "Show or set the folders of the library: one per group (category) or one per year")
     c.add_argument("axis", nargs="?", choices=organize.LAYOUTS, help="category: one folder per group; year: one folder per year")
+    c = add("ai", "Show or choose the program and the model that read your files")
+    c.add_argument("--provider", choices=list(llm.PROVIDERS))
+    c.add_argument("--url", help="address on this computer; empty restores the usual one")
+    c.add_argument("--model", help="a model the server offers; empty restores the default")
+    c.add_argument("--download", action="store_true", help="fetch the chosen llama.cpp model (the default is 5.2 GB)")
     add("undo", "Reverse the latest apply, triage, resort or rename")
     c = add("faces", "Recognize family members, locally (optional)")
     c.add_argument("action", choices=["setup", "scan", "learn", "list", "forget"])
@@ -257,9 +278,12 @@ def main(argv=None) -> int:
         options, words = _limit_first(argv[at + 1:])
         argv[at + 1:] = [*options, "--", *words]  # so that exclusions such as -type:invoice are not read as options
     args = parser().parse_args(argv)
+    if threading.current_thread() is threading.main_thread():
+        for name in ("SIGTERM", "SIGHUP"):  # a closed terminal ends Sorta normally, so the model server it started stops too
+            signal.signal(getattr(signal, name), lambda number, _: sys.exit(128 + number))
     try:
         return run(args) or 0
-    except (llm.LLMUnavailable, ExtractError, OSError, ValueError) as e:
+    except (llm.LLMUnavailable, llama.NotReady, ExtractError, OSError, ValueError) as e:
         print(f"sorta: {e}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
@@ -268,12 +292,16 @@ def main(argv=None) -> int:
 
 
 def run(args):
-    if args.cmd == "doctor":
-        return _doctor()
     library = args.library.expanduser().resolve()
     state = library / ".sorta"
+    if args.cmd == "doctor":
+        if (state / "sorta.db").exists():  # looking must not create a library
+            with contextlib.closing(store.connect(state)) as db:
+                llm.configure(store.setting(db, "ai"))
+        return _doctor()
     db = store.connect(state)
     try:
+        llm.configure(store.setting(db, "ai"))
         return _dispatch(db, library, state, args)
     finally:
         db.close()
@@ -368,6 +396,8 @@ def _dispatch(db, library: Path, state: Path, args):
             print(organize.save_layout(db, args.axis))
         else:
             print(organize.layout(db))
+    elif args.cmd == "ai":
+        _ai(db, args)
     elif args.cmd == "undo":
         result = organize.undo(db, library)
         print(result["message"])

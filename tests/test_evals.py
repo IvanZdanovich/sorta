@@ -1,12 +1,12 @@
 """Offline evaluation suite for Sorta's analysis, prompt safety, date extraction, and cross-checks.
 
-Set SORTA_LIVE_EVAL=1 with Ollama running to also run live model accuracy checks.
+Set SORTA_LIVE_EVAL=1 to also run live model accuracy checks.
 """
 import os
 import unittest
 from unittest.mock import patch
 
-from sorta import analyze, llm
+from sorta import analyze, llama, llm
 from sorta.extract import Extracted
 from sorta.taxonomy import DESCRIPTIONS, DOCUMENT_CATEGORIES
 
@@ -84,8 +84,9 @@ class AnalysisEvalSuite(unittest.TestCase):
         self.assertEqual(ans, {"title": "OK"})
         self.assertEqual(calls["n"], 2)
 
-    @unittest.skipUnless(os.environ.get("SORTA_LIVE_EVAL") == "1", "Set SORTA_LIVE_EVAL=1 to run live Ollama evals")
-    def test_live_ollama_invoice_eval(self):
+    @unittest.skipUnless(os.environ.get("SORTA_LIVE_EVAL") == "1", "Set SORTA_LIVE_EVAL=1 to run live model evals")
+    def test_live_invoice_eval(self):
+        self.addCleanup(llama.stop)
         llm.check()
         ex = Extracted(text="Acme Energy Invoice #402\nIssued: 2024-03-14\nAmount due: $84.20")
         described = "\n".join(f"- {name}: {DESCRIPTIONS[name]}" for name in DOC_GROUPS)

@@ -159,22 +159,22 @@
       }
     },
     "skills/python-data-oriented-programming": {
-      "version": "4.0.1",
-      "ref": "skills/python-data-oriented-programming@4.0.1",
+      "version": "4.1.0",
+      "ref": "skills/python-data-oriented-programming@4.1.0",
       "dest": ".claude/skills/python-data-oriented-programming",
       "files": {
-        "SKILL.md": "6257ecbde4d046062883bc995e545a9255a17845c7a927982e5431ae46d198d5",
+        "SKILL.md": "21542f046925f4004fbfa9597fe376cf6c1d386cf08b8fc294d63fe11d14d832",
         "references/basics.json": "36ee35f778f48d46c5eba0d6fa40ff2171019fb39a5a337f8403eba13a041166",
         "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe"
       }
     },
     "skills/python-functional-programming": {
-      "version": "4.1.0",
-      "ref": "skills/python-functional-programming@4.1.0",
+      "version": "5.0.0",
+      "ref": "skills/python-functional-programming@5.0.0",
       "dest": ".claude/skills/python-functional-programming",
       "files": {
-        "SKILL.md": "e8f24977279ce25ee02b55d7de3619abdb2f7081590fb0c0947c161fd3be1a2d",
-        "references/basics.json": "ac44095b17660204af9e7e0a31ed722a7a185bad3ff8b83d5917d3678d6956f5",
+        "SKILL.md": "e7ac38413c386ba70bf46422601e4703e3cf5c40d4f66e5d03459b68db104d90",
+        "references/basics.json": "d17bd76a57e8d39cd4aa768126f91f425ca64cc383b706b5f4631864b6f89bf1",
         "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe"
       }
     },

@@ -44,8 +44,14 @@ Each Python object is a separate heap allocation with a refcount and a header. I
 USE_COLUMNS_ONLY_FOR_BATCHES — Use columnar arrays only for data processed in batches of 1,000 rows or more, and keep the rest as `@dataclass(frozen=True, slots=True)`.
 Arrays help data that is processed in large batches. If you turn config, request objects, and one-off records into arrays, you gain index bookkeeping and off-by-one bugs with no measurable speedup.
 
-COMPILE_STEP_DEPENDENT_LOOPS — Compile a loop whose each step needs the result of the step before with Numba `@njit`, rather than forcing it into masks.
-A running balance or a path through states cannot be written as one array expression. If you leave such a loop in Python, it is slow: one moving average took 6.5 seconds as a Python loop and 5 milliseconds compiled. The cost is a compile pause of up to a second on first call, and code limited to what Numba supports.
+KEEP_TABLE_JOBS_IN_POLARS — Keep a job that loads, filters, joins, and groups a table in Polars expressions from start to end.
+Polars keeps names, types, and missing values with each column. If you unpack the table into NumPy arrays, you rebuild sorting and grouping by hand. On 5 million rows this saved under half a second, and one of two such versions lost 2% of the energy total. Use NumPy columns for state that changes every tick, as in a simulation. The cost is two styles in a project that has both.
+
+COMPILE_STEP_DEPENDENT_LOOPS — Compile a loop whose each step needs the step before with Numba `@njit`, once no built-in such as `ewm_mean` or `cum_sum` fits.
+A built-in needs no compile step. For one pass over 5 million rows, `ewm_mean` took 0.04 seconds, and Numba 0.33 with its compile. A balance with a floor and a ceiling has no built-in. If you leave that loop in Python, it takes 0.57 seconds a pass, against 0.01 compiled. The cost is code limited to what Numba supports.
+
+DECIDE_EACH_MISSING_VALUE — Decide for each column what a missing value means, and write it in the code before the first sum or comparison.
+Libraries differ and raise no error. A Polars sum skips null, and a NumPy sum turns to NaN. `~(x >= 2)` keeps NaN rows in NumPy, and Polars drops null rows. If you leave it to the default, totals are wrong in silence: `diff` beside one gap loses the time on both sides. Drop the row, bridge the gap, or count it. The cost is one decision per column.
 
 STORE_REPEATED_KEYS_AS_CODES — Store a string column with few distinct values as a categorical or dictionary-encoded column.
 Each row then holds a small integer instead of a pointer to a Python string. One test cut memory 30 times and grouping time 4 times. The cost is a conversion at load, and an error when a new value arrives that the column does not list.
@@ -100,6 +106,8 @@ Reductions such as `argmax` raise on empty arrays, and `np.mean` warns and retur
 # Validation
 
 LOOP_CHECK — Confirm no core function iterates rows with a Python loop, `np.vectorize`, `apply`, or `map_elements`, outside a function compiled with `@njit`.
+KEEP_TABLE_JOBS_IN_POLARS_CHECK — Confirm no table job leaves Polars for NumPy without a measurement on input of production size.
+DECIDE_EACH_MISSING_VALUE_CHECK — Run each total and filter on input with a gap and with a group of only missing values, and confirm the hand-worked result.
 STORE_REPEATED_KEYS_AS_CODES_CHECK — Verify no hot string column with few distinct values is stored as `object` or plain strings.
 RUN_ON_ONE_MACHINE_FIRST_CHECK — Confirm no cluster tool was added for data that one machine's lazy engine can process.
 COLUMN_CHECK — Verify no hot record store is a `list` of objects and that cold data stayed as frozen dataclasses.

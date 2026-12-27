@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.2.0 - 2026-12-27
+
+- **Start page:** choose a folder and one or more tasks: sort, rename in place, find duplicates and bad files, or tag for search.
+- **Settings for each task**: name patterns, what folders stand for, your own groups, and which bad files to look for.
+- **A list of proposals for each task**: open a file to see what is in it, and change its name or group before anything happens.
+- **Clearer names**: titles stay in the language of the document, the type comes last, and equal names get a short code instead of
+  a number at the end. `sorta rename` offers the new names for files that are already filed.
+- **llama.cpp is the default** in place of Ollama. Sorta starts and stops it. Get the model with `sorta ai --download`, or keep
+  using Ollama with `sorta ai --provider ollama`.
+- **Choose the AI**: llama.cpp, Ollama, LM Studio or another OpenAI-compatible server on your computer, and any model it offers.
+- **Naming conflicts are highlighted**: different files with the same name, and files that would get the same new name.
+- Folders of the library can also stand for months, types, persons or places.
+- **Rename originals in place**, with a preview and undo.
+- Dropdown lists open next to their box and look like the rest of the page.
+- A link to support the project.
+
+### Upgrade from 0.1.0
+
+Install llama.cpp and run `sorta ai --download` (5.2 GB), or run `sorta ai --provider ollama` to stay with Ollama and `gemma4:e4b`.
+On the 119 test files the new default put 115 in the right group and was wrong on 2 of the 43 it marked "high" confidence; Ollama put
+117 right with none of 73 wrong. Look over the plan of `sorta organize` before you confirm.
+
 ## 0.1.0 - 2026-12-27
 
 The first release. Sorta reviews, sorts, tags and searches documents, photos and videos with AI that runs on your own computer.

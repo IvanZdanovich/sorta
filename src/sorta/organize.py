@@ -13,22 +13,25 @@ from . import db as store
 from . import finder, names, safety
 from .scan import sha256
 from .groups import Groups
+from .taxonomy import SHOTS
 
 VERIFY = "_To Verify"
 TO_REVIEW = "_To Review"
-LAYOUTS = ("category", "year")
+LAYOUTS = ("category", "year", "month", "type", "person", "place")
 DEFAULT_LAYOUT = "category"
 ISSUE_FOLDERS = {"damaged": "Damaged", "low-quality": "Low Quality", "similar": "Similar Photos"}
+CLEAN = ("duplicate", *ISSUE_FOLDERS, "same-name")
+COPY_MARK = re.compile(r"[\s_-]*(?:\(\d+\)|(?<![^\W_])(?:copy|kopia|kopie)(?:\s*\(?\d+\)?)?)$", re.I)  # "scan copy 2", "scan (1)"
 
 
 def layout(db) -> str:
-    """Whether the library has one folder per group ('category') or per year ('year')."""
+    """What the folders of the library stand for, one of LAYOUTS."""
     row = db.execute("SELECT value FROM settings WHERE key='folder_layout'").fetchone()
     return row["value"] if row and row["value"] in LAYOUTS else DEFAULT_LAYOUT
 
 
 def save_layout(db, axis: str) -> str:
-    """Remember the choice of folders: 'category' for one per group, or 'year'."""
+    """Remember what the folders stand for, such as 'category' for one per group."""
     axis = str(axis).strip().lower()
     if axis not in LAYOUTS:
         raise ValueError(f"Choose one of: {', '.join(LAYOUTS)}")
@@ -37,25 +40,25 @@ def save_layout(db, axis: str) -> str:
     return axis
 
 
-def _flat_folder(category: str, year: str, axis: str) -> str:
+def _folder_for(db, f, category: str, axis: str) -> str:
+    """The library folder of an item. What has no person, place or type goes to the folder of its group."""
+    day = f["date"] or ""
     if axis == "year":
-        return safe_name(year or "Unknown")
+        return day[:4] or "Unknown"
+    if axis == "month":
+        return day[:7] or "Unknown"
+    found = [name for facet, name in store.get_tags(db, f["id"]) if facet == axis and name not in SHOTS]
+    if axis == "category" or not found:
+        return _flat_folder(category)
+    return _flat_folder(names._people(db, found[:1]).replace("-", " ") if axis == "person" else found[0].replace("-", " ").capitalize())
+
+
+def _flat_folder(category: str) -> str:
     parts = [p.strip() for p in category.split("/") if p.strip()]
     folder = safe_name(" - ".join(parts) if parts else "Other")
     if folder.casefold() in {VERIFY.casefold(), TO_REVIEW.casefold(), ".sorta"}:
         return safe_name(f"Group - {folder}")
     return folder
-
-
-def _file_stem(db, f, category: str, document: bool, axis: str, patterns: dict | None = None) -> str:
-    pats = patterns if patterns is not None else names.patterns(db)
-    pattern = pats["document" if document else "media"]
-    stem = names.stem(db, f, document, pattern)
-    if axis == "year" and "{group}" not in pattern:
-        leaf = names._word(category.split("/")[-1])
-        if leaf and not leaf.lower().startswith("other") and leaf.casefold() not in stem.casefold():
-            stem = safe_name(f"{stem}_{leaf}")
-    return stem
 
 
 def _is_folder(f) -> bool:
@@ -85,29 +88,77 @@ def safe_name(text: str) -> str:
 
 def target_for(db, f, groups: Groups) -> Path:
     """Library-relative 1-level flat destination of a catalogue row."""
+    return next(_targets(db, f, groups))
+
+
+def _targets(db, f, groups: Groups):
+    """Destinations to try in turn, until one is free."""
     axis = layout(db)
     day = f["date"] or ""
-    year = day[:4] or "Unknown"
     if _is_folder(f):
         title = safe_name(f["title"] or f["name"])
         category = f["category"] if f["category"] in groups.all else "Other Documents"
         if _is_unclear(f):
             folder_name = safe_name(f"{day} {title}") if day and not title.startswith(day) else title
-            return Path(TO_REVIEW) / folder_name
-        flat_cat = _flat_folder(category, year, "category")
-        if axis == "year":
+            yield Path(TO_REVIEW) / (f["custom_name"] or folder_name)
+            return
+        flat_cat = _flat_folder(category)
+        if f["custom_name"]:
+            raw = f["custom_name"]
+        elif axis != "category":
             raw = f"{day} {flat_cat} - {title}" if day else f"{flat_cat} - {title}"
         else:
             raw = f"{day} {title}" if day and not title.startswith(day) else title
-        return Path(_flat_folder(category, year, axis)) / safe_name(raw)
+        yield Path(_folder_for(db, f, category, axis)) / safe_name(raw)
+        return
     category = f["category"]
     if category not in groups.all:
         category = "Other Documents" if f["kind"] == "document" else "Other"
     document = groups.is_document(category)
-    name = _file_stem(db, f, category, document, axis) + f".{f['ext']}"
-    if _is_unclear(f):
-        return Path(TO_REVIEW) / name
-    return Path(_flat_folder(category, year, axis)) / name
+    folder = Path(TO_REVIEW if _is_unclear(f) else _folder_for(db, f, category, axis))
+    for stem in names.candidates(db, f, document, names.patterns(db)["document" if document else "media"]):
+        yield folder / f"{stem}.{f['ext']}"
+
+
+def _free(options, taken: set[str], root: Path) -> tuple[Path, Path]:
+    """The first of these paths that nothing else has or is about to get, and the one that was wanted."""
+    path, wanted = Path(), None
+    for path in options:
+        wanted = wanted or path
+        key = str(root / path).casefold()
+        if key not in taken and not os.path.lexists(root / path):
+            taken.add(key)
+            return path, wanted
+    return path, wanted or path  # only a folder has a single option; the move itself then finds a free name
+
+
+def _mark_clashes(plan: list[dict], got: str) -> list[dict]:
+    """Say where several files want the same name, or a name that is taken."""
+    same: dict[str, list[dict]] = {}
+    for item in plan:
+        same.setdefault(str(item["wanted"]).casefold(), []).append(item)
+    for item in plan:
+        others = [o["file"] for o in same[str(item["wanted"]).casefold()] if o is not item]
+        item["clash"] = ""
+        if others and all(o["sha256"] == item["file"]["sha256"] for o in others):
+            item["clash"] = "Identical copies want the same name"
+        elif others:
+            item["clash"] = f"Wants the same new name as {others[0]['name']}" + (f" and {len(others) - 1} more" if len(others) > 1 else "")
+        elif item[got] != item["wanted"]:
+            item["clash"] = f"{item['wanted'].name} already exists there"
+    return plan
+
+
+def filing_plan(db, library: Path, ids=None) -> list[dict]:
+    """Where each item that waits would go, in the order of time in which they are filed."""
+    groups, plan = Groups(db), []
+    taken: set[str] = set()
+    for f in db.execute("SELECT * FROM files WHERE status IN ('analyzed','approved') "
+                        "ORDER BY date, json_extract(meta,'$.captured'), name, id").fetchall():
+        if ids is None or f["id"] in ids:
+            target, wanted = _free(_targets(db, f, groups), taken, library)
+            plan.append(dict(file=f, target=target, wanted=wanted))
+    return _mark_clashes(plan, "target")
 
 
 def sources(db, file_id) -> list[Path]:
@@ -115,8 +166,7 @@ def sources(db, file_id) -> list[Path]:
     f = store.get(db, file_id)
     is_folder = _is_folder(f)
     paths = [Path(r["path"]) for r in db.execute("SELECT path FROM paths WHERE file_id=?", (file_id,))]
-    marked = re.compile(r"(\bcopy\b|\(\d+\)$|\bkopi)", re.I)
-    return sorted((p for p in paths if _exists_item(p, is_folder)), key=lambda p: (bool(marked.search(p.stem)), len(str(p)), str(p)))
+    return sorted((p for p in paths if _exists_item(p, is_folder)), key=lambda p: (bool(COPY_MARK.search(p.stem)), len(str(p)), str(p)))
 
 
 def current_path(db, f) -> Path | None:
@@ -159,10 +209,10 @@ def recover(db):
     """Settle operations that were interrupted between journal and catalogue."""
     for op in db.execute(
             "SELECT o.*, f.kind FROM ops o JOIN files f ON f.id=o.file_id WHERE o.undone=0 AND "
-            "o.id=(SELECT max(id) FROM ops WHERE file_id=o.file_id AND undone=0 AND (action<>'duplicate' OR id=o.id)) AND ("
+            "o.id=(SELECT max(id) FROM ops WHERE file_id=o.file_id AND undone=0 AND (action NOT IN ('duplicate','rename') OR id=o.id)) AND ("
             "(o.action IN ('copy','move') AND f.status='approved') OR "
             "(o.action='regroup' AND f.library_path=o.src) OR "
-            "(o.action IN ('issue','duplicate') AND EXISTS(SELECT 1 FROM paths p WHERE p.path=o.src AND p.file_id=o.file_id)))").fetchall():
+            "(o.action IN ('issue','duplicate','rename') AND EXISTS(SELECT 1 FROM paths p WHERE p.path=o.src AND p.file_id=o.file_id)))").fetchall():
         src, dst, is_folder = Path(op["src"]), Path(op["dst"]), op["kind"] == "folder"
         if not _exists_item(dst, is_folder):
             db.execute("UPDATE ops SET undone=1 WHERE id=?", (op["id"],))
@@ -175,13 +225,15 @@ def recover(db):
                 _forget_path(db, src)
         elif not src.exists():
             _forget_path(db, src)
-            if op["action"] == "issue" and not sources(db, op["file_id"]):
+            if op["action"] == "rename":
+                _remember_path(db, dst, op["file_id"])
+            elif op["action"] == "issue" and not sources(db, op["file_id"]):
                 store.update(db, op["file_id"], status="quarantined")
     db.commit()
 
 
-def apply(db, library: Path, move=False, ids=None, progress=lambda n, total: None) -> dict:
-    """File approved items: all of them, or only those in `ids`."""
+def apply(db, library: Path, move=False, ids=None, progress=lambda n, total: None, targets: dict[int, Path] | None = None) -> dict:
+    """File approved items: all of them, or only those in `ids`. `targets` are places already shown to the user."""
     recover(db)
     batch = uuid.uuid4().hex
     result: dict[str, Any] = dict(applied=0, errors=[])
@@ -195,14 +247,15 @@ def apply(db, library: Path, move=False, ids=None, progress=lambda n, total: Non
             src = next(iter(sources(db, f["id"])), None)
             if src is None:
                 raise OSError("The source folder is no longer there" if _is_folder(f) else "The source file is no longer there")
+            target = (targets or {}).get(f["id"]) or _free(_targets(db, f, groups), set(), library)[0]
             journal = _journal(db, batch, f["id"], "move" if move else "copy", src)
             if _is_folder(f):
                 entries = store.get_folder_entries(db, f["id"])
                 put_folder = safety.move_folder if move else safety.copy_folder
-                dst = put_folder(src, library / target_for(db, f, groups), f["sha256"], entries, journal)
+                dst = put_folder(src, library / target, f["sha256"], entries, journal)
             else:
                 put = safety.move if move else safety.copy
-                dst = put(src, library / target_for(db, f, groups), f["sha256"], journal)
+                dst = put(src, library / target, f["sha256"], journal)
             store.update(db, f["id"], status="applied", library_path=str(dst), error="")
             if move:
                 _forget_path(db, src)
@@ -250,7 +303,8 @@ def regroup(db, library: Path, choices: dict[int, str]) -> dict:
                 if name not in ("Other", "Other Documents"):
                     updated_row["confidence"] = "medium"
                 target = library / target_for(db, updated_row, groups)
-                target = target.with_name(src.name)  # keep a name the user may have changed
+                kept = target.with_name(src.name)  # a name the user may have changed
+                target = library / _free(_targets(db, updated_row, groups), set(), library)[0] if kept != src and os.path.lexists(kept) else kept
                 note = json.dumps({"old": f["category"], "new": name})
                 if target != src:
                     journal = _journal(db, batch, file_id, "regroup", src, note)
@@ -272,22 +326,27 @@ def regroup(db, library: Path, choices: dict[int, str]) -> dict:
     return result
 
 
+def _new_name(db, f, path: Path, document: bool, patterns: dict, taken: set[str]) -> tuple[Path, Path] | None:
+    """The free path next to `path` and the wanted one, or None if it has that name or is gone."""
+    pattern = patterns["document" if document else "media"]
+    if names.follows(db, f, document, pattern, path.stem) or not path.is_file():
+        return None
+    return _free((path.with_name(stem + path.suffix) for stem in names.candidates(db, f, document, pattern)), taken, path.parent)
+
+
 def rename_plan(db) -> list[dict]:
     """Filed items whose name does not follow the pattern, in order of time."""
-    groups, patterns, axis, taken, plan = Groups(db), names.patterns(db), layout(db), set(), []
+    groups, patterns, plan = Groups(db), names.patterns(db), []
+    taken: set[str] = set()
     for f in db.execute("SELECT * FROM files WHERE status='applied' ORDER BY date, json_extract(meta,'$.captured'), name, id"):
         if _is_folder(f):
             continue
         path = Path(f["library_path"])
         document = groups.is_document(f["category"])
-        wanted = _file_stem(db, f, f["category"], document, axis, patterns)
-        if names.matches(path.stem, wanted) or not path.is_file():
+        new = _new_name(db, f, path, document, patterns, taken)
+        if not new:
             continue
-        new, n = path.with_name(wanted + path.suffix), 2
-        while os.path.lexists(new) or str(new).casefold() in taken:
-            new, n = path.with_name(f"{wanted}_{n:02}{path.suffix}"), n + 1
-        taken.add(str(new).casefold())
-        plan.append(dict(id=f["id"], category=f["category"], src=path, dst=new))
+        plan.append(dict(id=f["id"], category=f["category"], src=path, dst=new[0]))
     return plan
 
 
@@ -312,6 +371,43 @@ def rename(db, ids=None) -> dict:
     return result
 
 
+def originals_plan(db, folder: Path) -> list[dict]:
+    """New names for the originals in a folder, which stay where they are. Folders kept whole are left alone."""
+    groups, patterns, plan = Groups(db), names.patterns(db), []
+    taken: set[str] = set()
+    prefix = str(folder).rstrip(os.sep) + os.sep
+    for f in db.execute("SELECT f.*, p.path FROM files f JOIN paths p ON p.file_id=f.id WHERE f.kind<>'folder' "
+                        "AND f.status IN ('analyzed','approved','skipped','applied') AND substr(p.path, 1, ?)=? "
+                        "ORDER BY f.date, json_extract(f.meta,'$.captured'), f.name, p.path", (len(prefix), prefix)).fetchall():
+        path = Path(f["path"])
+        new = _new_name(db, f, path, groups.is_document(f["category"]), patterns, taken)
+        if not new:
+            continue
+        plan.append(dict(id=f["id"], file=f, sha256=f["sha256"], src=path, dst=new[0], wanted=new[1], sure=f["confidence"] != "low" and not f["issue"]))
+    return _mark_clashes(plan, "dst")
+
+
+def rename_originals(db, folder: Path, paths: set[str]) -> dict:
+    """Rename the chosen originals in place. Undo restores the old names."""
+    recover(db)
+    batch = uuid.uuid4().hex
+    result: dict[str, Any] = dict(renamed=0, errors=[])
+    for item in originals_plan(db, folder):
+        src = item["src"]
+        if str(src) not in paths:
+            continue
+        try:
+            final = safety.move(src, item["dst"], item["sha256"], _journal(db, batch, item["id"], "rename", src))
+            _forget_path(db, src)
+            _remember_path(db, final, item["id"])
+            db.commit()
+            result["renamed"] += 1
+        except OSError as e:
+            db.rollback()
+            result["errors"].append((src.name, str(e)))
+    return result
+
+
 def decline(db, ids):
     """Remember a no, so the same suggestion does not come back."""
     for file_id in ids:
@@ -327,8 +423,13 @@ def _tidy(folder: Path, library: Path):
         folder = folder.parent
 
 
-def triage_plan(db) -> list[dict]:
-    """Everything that would be set aside: whole files with an issue, and surplus identical copies."""
+def clean_kinds(db) -> list[str]:
+    """Which files the task "Find duplicates and bad files" looks for."""
+    return [k for k in CLEAN if k in store.setting(db, "clean", list(CLEAN))]
+
+
+def triage_plan(db, folder: Path | None = None) -> list[dict]:
+    """What would be set aside: whole files with an issue, and surplus identical copies. All, or those in `folder`."""
     plan = []
     for f in db.execute("SELECT * FROM files WHERE issue<>'' AND kept=0 AND status='analyzed' ORDER BY id"):
         plan += [dict(file=f, src=p, action="issue", folder=ISSUE_FOLDERS[f["issue"]], note=f["issue_note"], keep=None)
@@ -343,16 +444,54 @@ def triage_plan(db) -> list[dict]:
         keep, surplus = (Path(f["library_path"]), paths) if moved else (paths[0], paths[1:])
         plan += [dict(file=f, src=p, action="duplicate", folder="Duplicates", note=f"Identical to {keep}", keep=keep)
                  for p in surplus]
-    return plan
+    if folder is None:
+        return plan
+    kinds = clean_kinds(db)
+    return [i for i in plan if i["src"].is_relative_to(folder) and (i["file"]["issue"] if i["action"] == "issue" else "duplicate") in kinds]
 
 
-def triage(db, library: Path) -> dict:
+def name_conflicts(db, folder: Path) -> list[dict]:
+    """Different files with the same name in different places, or as 'x' and 'x (1)'.
+
+    The name only chooses which files to compare. What is said about them comes from their content.
+    """
+    prefix = str(folder).rstrip(os.sep) + os.sep
+    same: dict[tuple[str, str], list[dict]] = {}
+    for f in db.execute("SELECT f.*, p.path, p.mtime AS changed FROM files f JOIN paths p ON p.file_id=f.id WHERE f.kind<>'folder' "
+                        "AND f.status NOT IN ('pending','error','quarantined') AND substr(p.path, 1, ?)=? ORDER BY p.mtime DESC, p.path", (len(prefix), prefix)):
+        path = Path(f["path"])
+        same.setdefault((COPY_MARK.sub("", path.stem).casefold(), path.suffix.casefold()), []).append(dict(f))
+    found = []
+    for files in same.values():
+        newest = files[0]
+        others = [f for f in files if f["sha256"] != newest["sha256"] and Path(f["path"]).is_file()]
+        if others and Path(newest["path"]).is_file():
+            found += [dict(file=f, src=Path(f["path"]), note=f"Same name as {Path(newest['path']).relative_to(folder)}, which is newer. {_compared(f, newest)}")
+                      for f in others]
+    return found
+
+
+def _compared(f, other) -> str:
+    """In words, how much the content of two files has in common."""
+    if f["dhash"] and other["dhash"]:
+        apart = (int(f["dhash"], 16) ^ int(other["dhash"], 16)).bit_count()
+        return "They look alike" if apart <= 24 else "They are different pictures"
+    words, theirs = (set(re.findall(r"\w{2,}", x["body"].casefold())) for x in (f, other))
+    if min(len(words), len(theirs)) < 5:
+        return "Their content is different"
+    share = round(100 * len(words & theirs) / len(words | theirs))
+    return f"Probably an earlier version: {share}% of the words are the same" if share >= 70 else f"Different content: {share}% of the words are the same"
+
+
+def triage(db, library: Path, folder: Path | None = None, paths: set[str] | None = None) -> dict:
     """Move flagged files to the checking folder. Sorta itself never deletes them."""
     recover(db)
     batch = uuid.uuid4().hex
     result: dict[str, Any] = dict(moved=0, errors=[])
-    for item in triage_plan(db):
+    for item in triage_plan(db, folder):
         f, src, keep = item["file"], item["src"], item["keep"]
+        if paths is not None and str(src) not in paths:
+            continue
         try:
             is_folder = _is_folder(f)
             if keep:  # prove right now that another good copy exists
@@ -426,6 +565,8 @@ def _reverse(db, library: Path, op) -> str:
         else:
             safety.move(dst, src, sha256(dst), exact=True)
     db.execute("UPDATE ops SET undone=1 WHERE id=?", (op["id"],))
+    if op["action"] == "rename":
+        _forget_path(db, dst)
     # An edited file has new content, so leave it for the next scan to pick up.
     if op["action"] == "regroup":
         _set_group(db, f["id"], json.loads(op["note"])["old"], str(src))
@@ -574,7 +715,9 @@ def edit(db, file_id: int, changes: dict):
     """Apply review edits. Filed items keep their place; their Finder tags are refreshed."""
     f = store.get(db, file_id)
     old = [name for _, name in store.get_tags(db, file_id)]
-    fields = {k: changes[k] for k in ("title", "summary", "category", "date", "status") if k in changes}
+    if {"title", "summary", "category", "date", "tags", "custom_name"} & set(changes):
+        store.update(db, file_id, edited=1)
+    fields = {k: changes[k] for k in ("title", "summary", "category", "date", "status", "custom_name") if k in changes}
     if changes.get("keep"):
         fields |= dict(issue="", issue_note="", kept=1)
     if f["issue"] and fields.get("status") == "approved":
