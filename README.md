@@ -9,9 +9,12 @@ Needs Python 3.11+ and [Ollama](https://ollama.com). On macOS also the Xcode com
 
 ```sh
 ollama pull gemma4:e4b
+git clone --branch v0.1.0 https://github.com/IvanZdanovich/sorta.git && cd sorta
 uv tool install .
 sorta doctor
 ```
+
+Run the other install commands on this page in that folder too. The package called `sorta` on PyPI is a different project.
 
 On Linux, pictures and PDFs need the `media` extra, videos need ffmpeg, and OCR needs Tesseract with your languages:
 
@@ -45,8 +48,12 @@ Without the browser: `sorta approve` (only high-confidence items, or `--all`), `
 `sorta apply`. An interrupted import continues where it stopped with `sorta analyze`.
 
 - `apply` **copies** by default. On APFS the copies take no extra space. `apply --move` moves the originals.
-- `sorta undo` reverses the latest filing or setting aside, and can be repeated to go further back.
+- `sorta undo` reverses the latest filing, setting aside, group move or rename, and says what it did. Repeat it to go
+  further back. **Undo last** in the review page reverses only the operation you saw there, so a double click undoes one.
 - `sorta dupes` lists identical files.
+
+In the review page, a search covers the selected queue and says when other items match. The address keeps the queue, search
+and order, so a reload brings them back. The page asks before it drops edits you have not saved.
 
 ## Your files are never deleted
 
@@ -133,7 +140,8 @@ You can also use folders, then run `sorta faces learn`. Each picture must show e
 ```
 
 Names become `person:` tags. Faces are stored only in the library's `.sorta` folder.
-`sorta faces forget Anna` removes what was learned about one person, `--everyone` removes all face data.
+`sorta faces forget Anna` removes what was learned about one person, `--everyone` removes all face data. Both also work
+after the `faces` extra has been uninstalled.
 
 ## Library
 
@@ -182,11 +190,13 @@ filed files, so Finder can use them. Search covers titles, tags, summaries, syno
 | `after:2024-01 before:2024-06` | date range, June included |
 | `-topic:work` | everything except |
 
+`sorta search` shows the first 50; `--limit 200` shows more.
+
 ## How it decides
 
 1. Apple Vision, PDFKit and AVFoundation extract text (with OCR), scene labels, dates and four video frames.
    On Linux, Pillow, PDFium, Tesseract and ffmpeg do this, without scene labels.
-2. A local vision model writes the title, summary, category and tags.
+2. A local vision model writes the title, summary, group and tags.
 3. Plain code checks the answer: names must occur in the content, dates must be plausible, and clear types
    such as invoice or receipt set the folder. Items that needed correction, or have only a file date, are never "high" confidence.
 
@@ -209,8 +219,19 @@ PYTHONPATH=src python3 -m unittest discover -s tests
 SORTA_LIVE_EVAL=1 PYTHONPATH=src python3 -m unittest tests.test_live tests.test_evals   # Mac with Ollama, under a minute
 ```
 
+The review page is tested in a real browser, which also scans it for accessibility problems. This needs the `dev` extra:
+
+```sh
+uv run --no-project --with '.[dev]' playwright install chromium   # once
+PYTHONPATH=src uv run --no-project --with '.[dev]' python -m unittest tests.test_review_page
+```
+
 The live test makes invented documents, photos and a video, sorts them with the real model, checks the Finder tags as
 macOS reads them, and undoes everything. Run it after changing the prompt, the model or the Swift helper.
 
 How often the model sorts correctly is measured in [evals](evals/README.md).
 What comes next is in [docs/roadmap.md](docs/roadmap.md).
+
+## License
+
+[MIT](LICENSE)

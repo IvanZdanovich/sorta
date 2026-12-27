@@ -1,30 +1,57 @@
 const token=new URLSearchParams(location.search).get("t"),$=id=>document.getElementById(id);
-const STATUSES=[["analyzed","To review"],["approved","Approved"],["applied","Filed"],["flagged","Flagged"],["quarantined","Set aside"],["skipped","Skipped"],["pending","Not analyzed"],["error","Failed"],["","Everything"]];
-let status="analyzed",files=[],current=null,seq=0,msgTimer,pane="",drawing=false,dirty=false,poll;
-const people=new Set();
+const STATUSES=[["analyzed","To review","Analyzed items waiting for your decision"],["approved","Approved","Ready to file. Nothing moves until you choose File approved"],["applied","Filed","Items already in the library"],["flagged","Flagged","Damaged, poor or near-identical items that need a look"],["quarantined","Set aside","Files moved to _To Verify, with a way to put them back"],["skipped","Skipped","Items you chose not to file"],["pending","Not analyzed","Found but not analyzed yet. Run: sorta analyze"],["error","Failed","Items that could not be analyzed"],["","Everything","All items, whatever their status"]];
+let status="analyzed",files=[],current=null,seq=0,msgTimer,pane="",drawing=false,dirty=false,poll,pressed=null,writing=0,last={},elsewhere=0,advancing=false,opener=null;
+const PAGE=60,MAX_PAGE=300,narrow=matchMedia("(max-width:1000px)");
+const people=new Set(),held=new Set();
 
-function el(tag,props={},...kids){
+const describe=(n,hint)=>{n.dataset.hint=hint;n.setAttribute("aria-description",hint);return n};
+function el(tag,{hint,...props}={},...kids){
   const n=Object.assign(document.createElement(tag),props);
+  if(hint)describe(n,hint);
   n.append(...kids.filter(k=>k!=null));
   return n;
 }
+const BUSY="busy";  // stays until the next message, because the work still runs
 function say(text,sticky=false){
   const m=$("msg");clearTimeout(msgTimer);
   if(!text){m.replaceChildren();return}
-  m.replaceChildren(text,...(sticky?[el("button",{type:"button",textContent:"Dismiss",onclick:()=>m.replaceChildren()})]:[]));
+  m.replaceChildren(text,...(sticky===true?[el("button",{type:"button",textContent:"Dismiss",onclick:()=>m.replaceChildren()})]:[]));
   if(!sticky)msgTimer=setTimeout(()=>m.replaceChildren(),6000);
 }
-function canLeave(){return !dirty||confirm("Discard unsaved edits to this item?")}
-async function api(path,body){
+const edited=()=>dirty||!!$("f-newtag")?.value.trim();  // a tag that was typed but not added yet counts too
+function canLeave(){
+  if(!edited())return true;
+  if(!confirm("Discard unsaved edits to this item?"))return false;
+  dirty=false;detail();return true;
+}
+addEventListener("beforeunload",e=>{if(edited())e.preventDefault()});
+// The button behind the current action, if a button started it.
+for(const type of ["click","keydown"])document.addEventListener(type,e=>{pressed=type==="click"?e.target.closest("button"):null},true);
+
+class Busy extends Error{}
+const stillBusy=()=>new Busy(Date.now()-writing>700?"Still working on the last change. Try again when it is done":"");
+/** One change at a time: a second one is not sent, and the button that started it stays disabled until the answer is there. */
+async function change(send){
+  if(writing)throw stillBusy();
+  const b=pressed,focused=b&&document.activeElement===b;
+  writing=Date.now();if(b)b.disabled=true;
+  try{return await send()}finally{
+    writing=0;
+    if(b&&!held.has(b.id)){b.disabled=false;if(focused&&document.activeElement===document.body)b.focus()}
+  }
+}
+const api=(path,body)=>body===undefined?request(path):change(()=>request(path,body));
+async function request(path,body){
   const headers={};
   if(token)headers["X-Sorta-Token"]=token;
   if(body!==undefined)headers["Content-Type"]="application/json";
-  const r=await fetch(path,{method:body!==undefined?"POST":"GET",headers,body:body!==undefined?JSON.stringify(body):undefined});
+  const r=await fetch(path,{method:body!==undefined?"POST":"GET",headers,body:body!==undefined?JSON.stringify(body):undefined})
+    .catch(()=>{throw new Error("Sorta is not running. Start it again with: sorta review")});
   const data=await r.json();
   if(!r.ok)throw new Error(data.error);
   return data;
 }
-const guard=fn=>async(...a)=>{try{return await fn(...a)}catch(e){say(e.message,true)}};
+const guard=fn=>async(...a)=>{try{return await fn(...a)}catch(e){if(e.message||!(e instanceof Busy))say(e.message,!(e instanceof Busy))}};
 const preview=f=>{
   const label=f.kind==="folder"?`FOLDER${f.file_count?` (${f.file_count})`:""}`:f.name.split(".").pop().toUpperCase();
   const none=()=>el("div",{className:"thumb",textContent:label});
@@ -36,27 +63,55 @@ const preview=f=>{
 };
 const query=()=>[$("q").value.trim(),status==="flagged"?"status:analyzed issue:any":status&&"status:"+status].filter(Boolean).join(" ");
 
-async function load(append){
-  const mine=++seq,data=await api(`/api/files?order=${$("order").value}&offset=${append?files.length:0}&q=${encodeURIComponent(query())}`);
-  if(mine!==seq)return;
-  files=append?files.concat(data.files):data.files;
-  $("total").textContent=`${data.total} item${data.total===1?"":"s"}`;
-  $("more").hidden=files.length>=data.total;
-  if(current&&!files.some(f=>f.id===current.id)&&!dirty){current=null;detail()}
+/** Queue, search and order live in the address, so that a reload keeps them. Built from scratch: the token never gets in. */
+function remember(){
+  const p=new URLSearchParams(),queue=pane||status||"all",q=$("q").value.trim(),order=$("order").value;
+  if(queue!=="analyzed")p.set("queue",queue);
+  if(q)p.set("q",q);
+  if(order!=="relevance")p.set("order",order);
+  history.replaceState(null,"",String(p)?`/?${p}`:"/");
+}
+/** `append` shows one more page, `keep` reloads as many items as are shown now. */
+async function load({append=false,keep=false}={}){
+  remember();
+  const mine=++seq,order=$("order").value,text=$("q").value.trim(),q=encodeURIComponent(query());
+  const want=append?files.length+PAGE:keep?Math.max(PAGE,files.length):PAGE;
+  let got=append?files:[],total,more=0;
+  do{
+    const page=await api(`/api/files?order=${order}&offset=${got.length}&limit=${Math.min(MAX_PAGE,want-got.length)}&q=${q}`);
+    if(mine!==seq)return;
+    total=page.total;got=got.concat(page.files);
+    if(!page.files.length)break;
+  }while(got.length<Math.min(want,total));
+  if(!total&&text&&status){
+    more=(await api(`/api/files?limit=1&q=${encodeURIComponent(text)}`)).total;
+    if(mine!==seq)return;
+  }
+  files=got;elsewhere=more;
+  $("total").textContent=`${total} item${total===1?"":"s"}`;
+  $("more").hidden=!!pane||files.length>=total;
+  if(current&&!files.some(f=>f.id===current.id)&&!edited()&&!advancing&&!pane){current=null;detail()}
   draw();
 }
+const cards=()=>[...document.querySelectorAll(".card")],cardOf=id=>cards().find(c=>c.dataset.id===String(id));
+function markCurrent(){for(const c of cards()){const on=c.dataset.id===String(current?.id);c.classList.toggle("on",on);c.ariaPressed=String(on)}}
 function draw(){
+  const at=document.activeElement,had=$("grid").contains(at),place=cards().indexOf(at);
   $("grid").replaceChildren(...files.map(f=>{
-    const on=current?.id===f.id;
-    return el("button",{type:"button",className:"card"+(on?" on":""),ariaPressed:String(on),onclick:guard(()=>show(f.id))},preview(f),
+    const card=el("button",{type:"button",className:"card",onclick:guard(()=>openItem(f.id))},preview(f),
       el("div",{className:"info"},el("strong",{textContent:f.title||f.name}),
         el("div",{className:"dim",textContent:[f.date,f.category].filter(Boolean).join(", ")}),
         f.issue?el("div",{className:"dim bad",textContent:f.issue_note}):f.error?el("div",{className:"dim bad",textContent:f.error}):f.confidence==="low"?el("div",{className:"dim bad",textContent:"Low confidence"}):null));
+    card.dataset.id=f.id;return card;
   }));
   if(!files.length){
-    const empty=status==="analyzed"&&!$("q").value?"Nothing left to review.":status==="flagged"&&!$("q").value?"No flagged items left.":"Nothing matches.";
+    const label=STATUSES.find(([key])=>key===status)[1];
+    const empty=elsewhere?`Nothing in ${label}. ${elsewhere} match${elsewhere===1?"":"es"} in all items.`:$("q").value.trim()?"Nothing matches.":status==="analyzed"?"Nothing left to review.":status==="flagged"?"No flagged items left.":"Nothing here.";
     $("grid").append(el("p",{className:"dim",textContent:empty}));
+    if(elsewhere)$("grid").append(el("button",{type:"button",textContent:"Show all matches",hint:"Search all items, whatever their status",onclick:guard(async()=>{status="";await refresh(false)})}));
   }
+  markCurrent();
+  if(had)(cardOf(at.dataset.id)||cards()[Math.min(Math.max(place,0),files.length-1)])?.focus({preventScroll:true});
 }
 
 function navBtn(key,props,...kids){
@@ -67,31 +122,31 @@ function navBtn(key,props,...kids){
 async function overview(){
   const focusedKey=document.activeElement?.closest?.("#nav")?document.activeElement.dataset.navKey:null;
   const o=await api("/api/overview"),all=Object.entries(o.counts).reduce((a,[k,n])=>k==="flagged"?a:a+n,0),nav=[el("h2",{textContent:"Status"})];
-  for(const [key,label] of STATUSES){
+  for(const [key,label,hint] of STATUSES){
     const isQ=key==="quarantined";
     const n=isQ?(o.set_aside||0):(key?o.counts[key]||0:all);
     if(!n&&["pending","error","skipped","flagged","quarantined"].includes(key))continue;
     const on=isQ?pane==="quarantined":(key===status&&!pane);
-    nav.push(navBtn("status:"+key,{className:on?"on":"",ariaCurrent:on?"page":"",onclick:guard(async()=>{
-      if(!canLeave())return;dirty=false;
-      if(isQ){await openQuarantined()}else{status=key;showPeople(false);await refresh()}
+    nav.push(navBtn("status:"+key,{hint,className:on?"on":"",ariaCurrent:on?"page":"",onclick:guard(async()=>{
+      if(!canLeave())return;
+      if(isQ){await openQuarantined()}else{status=key;showPeople(false);await refresh(false)}
     })},el("span",{textContent:label}),el("span",{textContent:n})));
   }
   nav.push(
-    navBtn("pane:people",{className:pane==="people"?"on":"",ariaCurrent:pane==="people"?"page":"",onclick:guard(()=>openPeople())},el("span",{textContent:"People (faces)"}),el("span")),
-    navBtn("pane:groups",{className:pane==="groups"?"on":"",ariaCurrent:pane==="groups"?"page":"",onclick:guard(()=>openGroups())},el("span",{textContent:"Groups"}),el("span",{textContent:o.moves?`${o.moves} to move`:""})),
-    navBtn("pane:names",{className:pane==="names"?"on":"",ariaCurrent:pane==="names"?"page":"",onclick:guard(()=>openNames())},el("span",{textContent:"File names"}),el("span"))
+    navBtn("pane:people",{hint:"Name the faces in your photos",className:pane==="people"?"on":"",ariaCurrent:pane==="people"?"page":"",onclick:guard(()=>openPeople())},el("span",{textContent:"People (faces)"}),el("span")),
+    navBtn("pane:groups",{hint:"Add or describe the groups that items are sorted into",className:pane==="groups"?"on":"",ariaCurrent:pane==="groups"?"page":"",onclick:guard(()=>openGroups())},el("span",{textContent:"Groups"}),el("span",{textContent:o.moves?`${o.moves} to move`:""})),
+    navBtn("pane:names",{hint:"Choose how filed files and folders are named",className:pane==="names"?"on":"",ariaCurrent:pane==="names"?"page":"",onclick:guard(()=>openNames())},el("span",{textContent:"File names"}),el("span"))
   );
   for(const [facet,items] of Object.entries(o.facets)){
     if(!items.length)continue;
     nav.push(el("h2",{textContent:{type:"Type",event:"Event",topic:"Topic",org:"Organization",person:"Person",place:"Place",year:"Year"}[facet]}));
     for(const [name,n] of items.slice(0,12)){
       const term=`${facet}:${name}`,on=$("q").value.split(/\s+/).includes(term);
-      nav.push(navBtn("facet:"+term,{className:on?"on":"",ariaPressed:String(on),title:name,onclick:guard(async()=>{
+      nav.push(navBtn("facet:"+term,{className:on?"on":"",ariaPressed:String(on),hint:on?`Stop filtering by ${name}`:`Show only items tagged ${name}`,onclick:guard(async()=>{
         const w=$("q").value.split(/\s+/).filter(Boolean);
         $("q").value=(on?w.filter(x=>x!==term):[...w,term]).join(" ");
         showPeople(false);
-        await refresh();
+        await refresh(false);
       })},el("span",{textContent:name}),el("span",{textContent:n})));
     }
   }
@@ -101,63 +156,103 @@ async function overview(){
     const target=[...$("nav").querySelectorAll("button")].find(b=>b.dataset.navKey===focusedKey);
     if(target)target.focus();
   }
-  $("apply").disabled=!o.counts.approved;$("undo").disabled=!o.undoable;$("confident").disabled=!o.counts.analyzed;
+  last=o;setButtons();
 }
-const refresh=()=>Promise.all([pane==="quarantined"?loadQuarantined():load(),overview()]);
+function setButtons(){
+  const off={apply:!last.counts?.approved,undo:!last.undoable,confident:!last.counts?.analyzed};
+  for(const id in off)$(id).disabled=off[id]||held.has(id);
+}
+/** After a change the list keeps its length and place; a new search or queue starts at the top. */
+const refresh=(keep=true)=>Promise.all([pane==="quarantined"?loadQuarantined():load({keep}),overview()]);
 
 async function show(id){
   if(current?.id!==id){if(!canLeave())return;drawing=false}
-  dirty=false;current=await api("/api/files/"+id);detail();draw();
+  const other=current?.id!==id;
+  dirty=false;current=await api("/api/files/"+id);detail();markCurrent();
+  if(other)$("detail").scrollTop=0;
+}
+/** Show an item because the user asked for it. In a narrow window its details then cover the list. */
+async function openItem(id){
+  const from=pressed;
+  if(current?.id!==id||!edited())await show(id);
+  if(current?.id!==id)return;
+  opener=from;
+  if(narrow.matches){cover(true);$("back").focus()}
+}
+function cover(on){
+  document.body.classList.toggle("reading",on);
+  for(const n of document.querySelectorAll("header,nav,main"))n.inert=on&&narrow.matches;
+}
+narrow.onchange=()=>cover(document.body.classList.contains("reading")&&narrow.matches);
+function closeDetails(){
+  if(!document.body.classList.contains("reading")){if(document.activeElement===document.body)document.querySelector("#nav [aria-current=page]")?.focus();return}
+  cover(false);
+  const card=pane?null:cardOf(current?.id),to=card||(opener?.isConnected?opener:pane?$("people").querySelector("button"):cards()[0]);
+  to?.focus({preventScroll:true});card?.scrollIntoView({block:"nearest"});
 }
 function detail(){
-  const f=current,box=$("detail");
-  if(!f)return box.replaceChildren(el("p",{className:"dim",textContent:"Select an item to review it."}));
+  const f=current,box=$("detail"),at=box.contains(document.activeElement)?document.activeElement:null;
+  if(!f){box.replaceChildren(el("p",{className:"dim",textContent:"Select an item to review it."}));if(at||document.body.classList.contains("reading"))closeDetails();return}
   const filed=f.status==="applied",markDirty=()=>{dirty=true};
   const field=(name,node)=>{node.id="f-"+name;node.addEventListener("input",markDirty);node.addEventListener("change",markDirty);return node};
-  const tags=el("div",{id:"tags"},...f.tags.map(t=>el("button",{type:"button",textContent:t+" ×",title:"Remove tag",onclick:guard(()=>save({tags:readTags().filter(x=>x!==t)}))})));
-  const add=el("input",{id:"f-newtag",placeholder:"Add tag, e.g. topic:garden or org:acme",ariaLabel:"Add tag"});
-  add.onkeydown=guard(async e=>{if(e.key==="Enter"&&add.value.trim()){await save({tags:[...readTags(),add.value]});$("f-newtag").focus()}});
+  const tags=el("div",{id:"tags"},...f.tags.map(t=>el("button",{type:"button",textContent:t+" ×",hint:"Remove this tag",onclick:guard(()=>save({tags:f.tags.filter(x=>x!==t)}))})));
+  const add=el("input",{id:"f-newtag",placeholder:"Add tag, e.g. topic:garden or org:acme",ariaLabel:"Add tag",hint:"Press Enter to add the tag. Approve and Save add it too"});
+  add.onkeydown=guard(async e=>{if(e.key==="Enter"&&add.value.trim()){await save({});$("f-newtag").focus()}});
   const cat=field("category",el("select",{disabled:!f.category||f.status==="quarantined"},...(f.category&&!f.categories.includes(f.category)?[f.category]:[]).concat(f.categories).map(c=>el("option",{textContent:c,value:c,selected:c===f.category}))));
+  const source={content:"from the text",metadata:f.kind==="video"?"from the video":"from the photo",filename:"from the file name",modified:"from the file's change date",user:"set by you"}[f.date_source]||"not known yet";
   const facts=Object.entries(f.meta).map(([k,v])=>`${k}: ${v}`).join(", ");
   const ready=["analyzed","approved","skipped"].includes(f.status);
-  box.replaceChildren(...[markable(f),
+  box.replaceChildren(...[el("button",{type:"button",id:"back",textContent:"Back",hint:"Return to the list",onclick:()=>{if(canLeave())closeDetails()}}),markable(f),
     el("label",{textContent:"Title"},field("title",el("input",{value:f.title}))),
-    el("label",{textContent:"Category"},cat),
-    el("label",{textContent:`Date (from ${f.date_source||"nothing yet"})`},field("date",el("input",{type:"date",value:f.date,disabled:filed}))),
+    el("label",{textContent:"Group"},cat),
+    el("label",{textContent:`Date (${source})`},field("date",el("input",{type:"date",value:f.date,disabled:filed}))),
     el("label",{textContent:"Summary"},field("summary",el("textarea",{value:f.summary,rows:3}))),
     el("h2",{textContent:"Tags"}),tags,add,
     f.issue?el("p",{className:"bad",textContent:f.issue_note}):null,
     f.error&&f.error!==f.issue_note?el("p",{className:"bad",textContent:f.error}):null,
-    f.issue&&f.status==="analyzed"?el("button",{type:"button",textContent:"This one is fine",onclick:guard(()=>save({keep:true}))}):null,
-    f.status==="quarantined"?el("button",{type:"button",textContent:"Put back",onclick:guard(async()=>{const r=await api(`/api/files/${f.id}/put-back`,{});say(r.errors.length?r.errors[0][1]:"Back in its original place",r.errors.length>0);await show(f.id);await refresh()})}):null,
+    f.issue&&f.status==="analyzed"?el("button",{type:"button",textContent:"This one is fine",hint:"Clear the flag and do not flag it again",onclick:guard(()=>save({keep:true}))}):null,
+    f.status==="quarantined"?el("button",{type:"button",textContent:"Put back",hint:"Return it to its original folder and do not flag it again",onclick:guard(async()=>{if(!canLeave())return;const r=await api(`/api/files/${f.id}/put-back`,{});say(r.errors.length?r.errors[0][1]:"Back in its original place",r.errors.length>0);await show(f.id);await refresh()})}):null,
     f.proposed?el("p",{textContent:`Suggested group: ${f.proposed}. ${f.proposed_note} Decide under Groups.`}):null,
-    el("div",{className:"row"},ready?el("button",{type:"button",className:"main",textContent:f.status==="approved"?"Approved":"Approve",onclick:()=>decide("approved")}):null,
-      ready?el("button",{type:"button",textContent:"Skip",onclick:()=>decide("skipped")}):null,
-      el("button",{type:"button",textContent:"Save",onclick:guard(async()=>{await save({});say("Saved")})}),
-      f.kind==="folder"&&!filed?el("button",{type:"button",textContent:"Split into files",onclick:guard(async()=>{const r=await api(`/api/files/${f.id}/split`,{});current=null;dirty=false;detail();await refresh();say(`Split folder into ${r.new+r.duplicate+r.unchanged} files`)})}):null,
-      el("button",{type:"button",textContent:"Show in Finder",onclick:guard(()=>api(`/api/files/${f.id}/reveal`,{}))})),
+    el("div",{className:"row"},ready?el("button",{type:"button",id:"approve",className:"main",textContent:f.status==="approved"?"Approved":"Approve",hint:"Save your edits and mark it ready to file. Shortcut: A",onclick:()=>decide("approved")}):null,
+      ready?el("button",{type:"button",textContent:"Skip",hint:"Save your edits and leave the file where it is. Shortcut: S",onclick:()=>decide("skipped")}):null,
+      el("button",{type:"button",textContent:"Save",hint:filed?"Save your edits. A new group moves the file to that folder":"Save your edits without approving",onclick:guard(async()=>{await save({});say("Saved")})}),
+      f.kind==="folder"&&!filed?el("button",{type:"button",textContent:"Split into files",hint:"List each file in this folder as its own item. The files stay where they are",onclick:guard(async()=>{if(!canLeave())return;const r=await api(`/api/files/${f.id}/split`,{});current=null;detail();await refresh();say(`Split folder into ${r.new+r.duplicate+r.unchanged} files`)})}):null,
+      el("button",{type:"button",textContent:f.finder?"Show in Finder":"Show in folder",hint:"Open the folder that holds this file",onclick:guard(()=>api(`/api/files/${f.id}/reveal`,{}))})),
     f.kind==="folder"&&f.entries?.length?el("details",{},el("summary",{textContent:`Files inside (${f.entries.length})`}),el("pre",{textContent:f.entries.map(e=>e.path).join("\n")})):null,
     ...faceBox(f),
     el("h2",{textContent:filed?"Filed at":f.status==="quarantined"?"Set aside at":"Will be filed at"}),el("div",{className:"path",textContent:f.target||"Not analyzed yet"}),
     f.paths.length?el("h2",{textContent:f.paths.length>1?`Original (${f.paths.length} identical copies)`:"Original"}):null,...f.paths.map(p=>el("div",{className:"path",textContent:p})),
     facts?el("h2",{textContent:"Details"}):null,facts?el("div",{className:"path",textContent:facts}):null,
     f.excerpt?el("h2",{textContent:"Text found"}):null,f.excerpt?el("pre",{textContent:f.excerpt}):null].filter(Boolean));
+  // the same control of the new item keeps the focus
+  if(at)([...box.querySelectorAll(at.id?"#"+at.id:"button")].find(n=>at.id||n.textContent===at.textContent)||$("back")).focus({preventScroll:true});
 }
-const readTags=()=>[...current.tags];
 async function save(extra){
+  const typed=$("f-newtag").value.trim();
+  if(typed)extra={...extra,tags:[...(extra.tags||current.tags),typed]};
   const body={title:$("f-title").value,summary:$("f-summary").value,...extra};
   if(["analyzed","approved","skipped"].includes(current.status)&&current.date){body.category=$("f-category").value;body.date=$("f-date").value}
   if(current.status==="applied")body.category=$("f-category").value;
   current=await api("/api/files/"+current.id,body);dirty=false;detail();await refresh();
 }
 const decide=guard(async s=>{
-  if(!current||!files.some(f=>f.id===current.id)||!["analyzed","approved","skipped"].includes(current.status))return;
-  const i=files.findIndex(f=>f.id===current.id),next=files[i+1]||files[i-1];await save({status:s});
-  if(next&&next.id!==current?.id&&files.some(f=>f.id===next.id))await show(next.id);else if(current&&!files.some(f=>f.id===current.id)){current=null;detail()}
+  if(!current||!["analyzed","approved","skipped"].includes(current.status))return;
+  const id=current.id,i=files.findIndex(f=>f.id===id);
+  if(pane||i<0){await save({status:s});return}  // opened from a pane, so there is no next one in a list
+  advancing=true;try{await save({status:s})}finally{advancing=false}
+  if(current?.id!==id||edited())return;  // the user went on, or typed, in the meantime
+  const stays=files.some(f=>f.id===id),next=files[stays?i+1:Math.min(i,files.length-1)];
+  if(next){await show(next.id);if(!document.body.classList.contains("reading"))cardOf(next.id)?.scrollIntoView({block:"nearest"})}
+  else if(!stays){current=null;detail()}
 });
-const step=guard(async d=>{const i=files.findIndex(f=>f.id===current?.id),n=files[i<0?0:i+d];if(n){await show(n.id);document.querySelector(".card.on")?.scrollIntoView({block:"nearest"})}});
+const step=guard(async d=>{const i=files.findIndex(f=>f.id===current?.id),n=files[i<0?0:i+d];if(!n)return;
+  await show(n.id);
+  const card=cardOf(current?.id);if(cards().includes(document.activeElement))card?.focus({preventScroll:true});
+  card?.scrollIntoView({block:"nearest"});
+});
 document.onkeydown=e=>{
   if(pane||$("plan").open||e.metaKey||e.ctrlKey||e.altKey||/INPUT|TEXTAREA|SELECT/.test(e.target.tagName))return;
+  if(e.repeat&&!/^[jk]$/i.test(e.key))return;  // a held key steps through the list, but decides only once
   const act={a:()=>decide("approved"),s:()=>decide("skipped"),j:()=>step(1),k:()=>step(-1),"/":()=>$("q").focus()}[e.key.toLowerCase()];
   if(act){e.preventDefault();act()}
 };
@@ -170,7 +265,7 @@ $("triage").onclick=guard(async()=>{
     el("p",{textContent:plan.length?"They leave their current place and wait in “_To Verify” inside the library. Sorta never deletes them; that is up to you. You can undo this.":"No duplicates, damaged or poor files were found."}),
     el("div",{className:"list"},...plan.slice(0,300).map(i=>el("p",{},el("b",{textContent:i.folder+": "}),i.src,el("br"),el("span",{className:"dim",textContent:i.note})))),
     plan.length>300?el("p",{className:"dim",textContent:`and ${plan.length-300} more`}):"",
-    el("div",{className:"row"},...(plan.length?[el("button",{type:"button",className:"main",textContent:"Move them",onclick:guard(async()=>{close();await batch("/api/triage","moved","set aside for checking")()})})]:[]),closeBtn)
+    el("div",{className:"row"},...(plan.length?[el("button",{type:"button",className:"main",textContent:"Move them",hint:"Move the listed files to _To Verify. You can undo this",onclick:guard(async()=>{close();await batch("triage","/api/triage","Setting aside",r=>`${r.moved} set aside for checking`)()})})]:[]),closeBtn)
   );
   box.showModal();closeBtn.focus();
 });
@@ -193,8 +288,8 @@ async function loadQuarantined(){
       el("div",{className:"path",textContent:"Was: "+i.src}),
       el("div",{className:"path",textContent:"Now: "+i.dst}),
       el("div",{className:"row"},
-        el("button",{type:"button",className:"main",textContent:"Put back",onclick:()=>restore(i.op_id)}),
-        el("button",{type:"button",textContent:"Show details",onclick:guard(()=>show(i.file_id))})
+        el("button",{type:"button",className:"main",textContent:"Put back",hint:"Return this file to its original folder",onclick:()=>restore(i.op_id)}),
+        el("button",{type:"button",textContent:"Show details",hint:"Open the details of this item",onclick:guard(()=>openItem(i.file_id))})
       )
     ))
   );
@@ -204,38 +299,38 @@ const crop=(id,props={})=>{
   const q=token?`?t=${encodeURIComponent(token)}`:"";
   return el("img",{src:`/api/faces/${id}/crop${q}`,loading:"lazy",alt:"Face",...props});
 };
-function showPeople(name){pane=name||"";$("people").hidden=!pane;$("grid").hidden=$("bar").hidden=!!pane;if(pane)$("more").hidden=true}
+function showPeople(name){pane=name||"";$("people").hidden=!pane;$("grid").hidden=$("bar").hidden=!!pane;if(pane)$("more").hidden=true;remember()}
 async function openPeople(){showPeople("people");drawPeople(await api("/api/people"));await overview()}
 function drawPeople(p){
   const box=$("people");
   if(!p.ready)return box.replaceChildren(el("h3",{textContent:"Face recognition is off"}),el("p",{textContent:"Turn it on in the terminal with: sorta faces setup. It runs locally on your machine."}));
   const send=guard(async(ids,action,person)=>{drawPeople(await api("/api/faces",{ids,action,person}));await overview()});
   const namer=(label,go)=>{const i=el("input",{placeholder:"Name",ariaLabel:label});i.setAttribute("list","names");i.onkeydown=e=>{if(e.key==="Enter"&&i.value.trim())go(i.value)};
-    return [i,el("button",{type:"button",textContent:"Save name",onclick:()=>i.value.trim()?go(i.value):i.focus()})]};
+    return [i,el("button",{type:"button",textContent:"Save name",hint:"Use this name for all the faces selected here",onclick:()=>i.value.trim()?go(i.value):i.focus()})]};
   box.replaceChildren(el("datalist",{id:"names"},...p.people.map(x=>el("option",{value:x.name}))),
     el("h3",{textContent:"Is this right?"}),el("p",{className:"dim",textContent:p.ask.length?"The least certain matches come first. A No teaches Sorta to tell look-alikes apart.":"No open questions."}),
     el("div",{className:"faces"},...p.ask.map(a=>el("div",{className:"ask"},crop(a.id),el("div",{textContent:a.name+"?"}),
-      el("div",{className:"row"},el("button",{type:"button",className:"main",textContent:"Yes",ariaLabel:"Yes, "+a.name,onclick:()=>send([a.id],"name",a.name)}),el("button",{type:"button",textContent:"No",ariaLabel:"No, not "+a.name,onclick:()=>send([a.id],"reject")}))))),
+      el("div",{className:"row"},el("button",{type:"button",className:"main",textContent:"Yes",hint:"Add this face to the person's examples",ariaLabel:"Yes, "+a.name,onclick:()=>send([a.id],"name",a.name)}),el("button",{type:"button",textContent:"No",hint:"Remember that this is someone else",ariaLabel:"No, not "+a.name,onclick:()=>send([a.id],"reject")}))))),
     el("h3",{textContent:"Who is this?"}),el("p",{className:"dim",textContent:p.groups.length?"Similar faces are grouped. Click a face that does not belong to leave it out, then name the group.":"No unnamed faces."}),
     ...p.groups.map(ids=>{const off=new Set(),chosen=()=>ids.filter(i=>!off.has(i));
-      const pics=ids.slice(0,24).map(id=>{const b=el("button",{type:"button",className:"face",ariaPressed:"true",onclick:()=>{off.has(id)?off.delete(id):off.add(id);b.ariaPressed=String(!off.has(id))}},crop(id));return b});
+      const pics=ids.slice(0,24).map(id=>{const b=el("button",{type:"button",className:"face",ariaPressed:"true",hint:"Leave this face out of the group, or add it back",onclick:()=>{off.has(id)?off.delete(id):off.add(id);b.ariaPressed=String(!off.has(id))}},crop(id));return b});
       return el("div",{className:"group"},el("div",{className:"faces"},...pics),ids.length>24?el("div",{className:"dim",textContent:`and ${ids.length-24} more like these`}):"",
-        el("div",{className:"row"},...namer("Name for this group",n=>send(chosen(),"name",n)),el("button",{type:"button",textContent:"Not someone I know",onclick:()=>send(chosen(),"ignore")})))}),
+        el("div",{className:"row"},...namer("Name for this group",n=>send(chosen(),"name",n)),el("button",{type:"button",textContent:"Not someone I know",hint:"Treat these faces as strangers",onclick:()=>send(chosen(),"ignore")})))}),
     p.more?el("p",{className:"dim",textContent:`${p.more} more groups appear as you answer these.`}):"",
     el("h3",{textContent:"People"}),...(p.people.length?p.people.map(x=>el("div",{className:"group"},el("b",{textContent:x.name}),`: ${x.examples} examples, ${x.counter} counter-examples, found on ${x.faces} faces`+(x.examples<5?". Five or more examples work better.":""),
-      x.ids.length?el("details",{},el("summary",{textContent:"Examples picked from your photos"}),el("p",{className:"dim",textContent:"Click a picture that is wrong or poor to take it out of the examples."}),el("div",{className:"faces"},...x.ids.map(id=>el("button",{type:"button",className:"face",title:"Take out of the examples",onclick:()=>send([id],"release")},crop(id))))):"")):[el("p",{className:"dim",textContent:"Nobody named yet."})]));
+      x.ids.length?el("details",{},el("summary",{textContent:"Examples picked from your photos"}),el("p",{className:"dim",textContent:"Click a picture that is wrong or poor to take it out of the examples."}),el("div",{className:"faces"},...x.ids.map(id=>el("button",{type:"button",className:"face",hint:"Take out of the examples",onclick:()=>send([id],"release")},crop(id))))):"")):[el("p",{className:"dim",textContent:"Nobody named yet."})]));
 }
 function faceBox(f){
   if(!f.faces)return[];
-  const send=guard(async(id,action,person)=>{await api("/api/faces",{ids:[id],action,person});await show(f.id);await overview()});
+  const send=guard(async(id,action,person)=>{if(!canLeave())return;await api("/api/faces",{ids:[id],action,person});await show(f.id);await overview()});
   const row=x=>{const i=el("input",{placeholder:"Name",value:x.person||x.guess||"",ariaLabel:"Name of this face"});i.setAttribute("list","known");const go=()=>i.value.trim()?send(x.id,"name",i.value):i.focus();
     i.onkeydown=e=>{if(e.key==="Enter")go()};
     const state=x.label==="user"?`Example of ${x.person}`:x.person?`Recognized as ${x.person}`:x.label==="ignored"?"Marked as a stranger":x.guess?`Maybe ${x.guess}?`:"Not recognized";
-    return el("div",{className:"facerow"},crop(x.id),el("div",{},el("div",{className:"dim",textContent:state}),el("div",{className:"row"},i,el("button",{type:"button",textContent:x.label==="user"?"Rename":"Add to examples",onclick:go}),
-      x.label==="user"?el("button",{type:"button",textContent:"Take out",onclick:()=>send(x.id,"release")}):x.person||x.guess?el("button",{type:"button",textContent:"No",ariaLabel:"No, not "+(x.person||x.guess),onclick:()=>send(x.id,"reject")}):x.label!=="ignored"?el("button",{type:"button",textContent:"Stranger",onclick:()=>send(x.id,"ignore")}):null)))};
+    return el("div",{className:"facerow"},crop(x.id),el("div",{},el("div",{className:"dim",textContent:state}),el("div",{className:"row"},i,el("button",{type:"button",textContent:x.label==="user"?"Rename":"Add to examples",hint:"Use the typed name for this face and learn from it",onclick:go}),
+      x.label==="user"?el("button",{type:"button",textContent:"Take out",hint:"Stop using this face as an example",onclick:()=>send(x.id,"release")}):x.person||x.guess?el("button",{type:"button",textContent:"No",hint:"Remember that this is someone else",ariaLabel:"No, not "+(x.person||x.guess),onclick:()=>send(x.id,"reject")}):x.label!=="ignored"?el("button",{type:"button",textContent:"Stranger",hint:"Mark as someone you do not know",onclick:()=>send(x.id,"ignore")}):null)))};
   return [el("h2",{textContent:"Faces"}),el("datalist",{id:"known"},...[...people].map(n=>el("option",{value:n}))),...f.faces.map(row),
     f.faces.length?null:el("p",{className:"dim",textContent:"No faces found in this item."}),
-    el("button",{type:"button",id:"mark",textContent:drawing?"Now draw a box around the head":"Mark a face that was missed",onclick:()=>{drawing=!drawing;detail();$("detail").scrollTop=0}})];
+    el("button",{type:"button",id:"mark",hint:"Draw a box around a head that was not found",textContent:drawing?"Now draw a box around the head":"Mark a face that was missed",onclick:()=>{if(!canLeave())return;drawing=!drawing;detail();$("detail").scrollTop=0}})];
 }
 function markable(f){
   const img=preview(f);if(!f.faces)return img;
@@ -255,26 +350,26 @@ function markable(f){
 async function openNames(){showPeople("names");drawNames(await api("/api/names"));await overview()}
 function drawNames(p){
   const rename=guard(async ids=>{const r=await api("/api/rename",{ids});say(r.errors.length?r.errors[0][1]:`${r.renamed} renamed. Undo last restores the old names`,r.errors.length>0);await openNames()});
-  const axisSel=el("select",{id:"layout-axis",ariaLabel:"Flat folder axis"},
-    ...p.layouts.map(a=>el("option",{value:a,textContent:a==="category"?"Category (1 flat folder per category)":"Year (1 flat folder per year)",selected:a===p.layout})));
-  const saveAxis=guard(async()=>{drawNames(await api("/api/layout",{layout:axisSel.value}));if(current)await show(current.id);say(`Flat folder axis set to ${axisSel.value}`)});
+  const axisSel=el("select",{id:"layout-axis",hint:"Applies to items you file from now on. Filed items stay where they are"},
+    ...p.layouts.map(a=>el("option",{value:a,textContent:a==="category"?"One per group":"One per year",selected:a===p.layout})));
+  const saveAxis=guard(async()=>{drawNames(await api("/api/layout",{layout:axisSel.value}));if(current&&!edited())await show(current.id);say(`Folders set to ${axisSel.value==="category"?"one per group":"one per year"} for items you file from now on`)});
   const editor=(section,label)=>{
     const i=el("input",{id:"p-"+section,value:p.patterns[section],spellcheck:false});
     const keep=guard(async pattern=>{drawNames(await api("/api/names",{section,pattern}));say("Pattern saved")});
     i.onkeydown=e=>{if(e.key==="Enter")keep(i.value)};
     const samples=p.sample[section].length?p.sample[section].map(([a,b])=>el("p",{className:"path"},el("span",{className:"dim",textContent:a+" → "}),b)):[el("p",{className:"dim",textContent:"No analyzed items in this section yet for a sample."})];
-    return el("div",{className:"group"},el("label",{textContent:label},i),el("div",{className:"row"},el("button",{type:"button",className:"main",textContent:"Save pattern",onclick:()=>keep(i.value)}),el("button",{type:"button",textContent:"Use default",onclick:()=>keep("")})),...samples);
+    return el("div",{className:"group"},el("label",{textContent:label},i),el("div",{className:"row"},el("button",{type:"button",className:"main",textContent:"Save pattern",hint:"Use this pattern for new files. Filed ones are listed below to rename",onclick:()=>keep(i.value)}),el("button",{type:"button",textContent:"Use default",hint:"Go back to the pattern Sorta came with",onclick:()=>keep("")})),...samples);
   };
   $("people").replaceChildren(
-    el("h3",{textContent:"Flat folder structure"}),
-    el("p",{className:"dim",textContent:"Items are filed into one flat folder level by this parameter; all other data stays in the name and metadata. Unclear items go to _To Review."}),
-    el("div",{className:"group"},el("label",{textContent:"Top-level folder parameter"},axisSel),el("div",{className:"row"},el("button",{type:"button",className:"main",textContent:"Save folder parameter",onclick:saveAxis}))),
+    el("h3",{textContent:"Folders"}),
+    el("p",{className:"dim",textContent:"The library has one level of folders. Everything else is in the file name and the tags. Items the AI could not make out go to _To Review."}),
+    el("div",{className:"group"},el("label",{textContent:"Folders in the library"},axisSel),el("div",{className:"row"},el("button",{type:"button",className:"main",textContent:"Save folders",hint:"Use this choice for items you file from now on",onclick:saveAxis}))),
     el("h3",{textContent:"File names"}),el("p",{className:"dim",textContent:"Files get these names when they are filed. {a|b} uses the first one that is known. Equal names get a number: _02, _03."}),
     editor("media","Photos and videos"),editor("document","Documents"),
     el("details",{},el("summary",{textContent:"Parts you can use"}),...Object.entries(p.parts).map(([k,v])=>el("div",{},el("code",{textContent:`{${k}}`}),"  "+v))),
     el("h3",{textContent:"Already filed"}),el("p",{className:"dim",textContent:p.renames.length?"These do not follow the patterns yet. Nothing is renamed until you choose it.":"All filed items follow the patterns."}),
-    p.renames.length>1?el("button",{type:"button",className:"main",textContent:`Rename all ${p.renames.length}`,onclick:()=>rename(p.renames.map(r=>r.id))}):"",
-    ...p.renames.slice(0,300).map(r=>el("div",{className:"group"},el("div",{className:"dim path",textContent:r.old}),el("div",{className:"path",textContent:r.new}),el("div",{className:"row"},el("button",{type:"button",textContent:"Rename",onclick:()=>rename([r.id])}),el("button",{type:"button",textContent:"Show details",onclick:guard(()=>show(r.id))})))));
+    p.renames.length>1?el("button",{type:"button",className:"main",textContent:`Rename all ${p.renames.length}`,hint:"Rename every filed item that does not follow the pattern. You can undo this",onclick:()=>rename(p.renames.map(r=>r.id))}):"",
+    ...p.renames.slice(0,300).map(r=>el("div",{className:"group"},el("div",{className:"dim path",textContent:r.old}),el("div",{className:"path",textContent:r.new}),el("div",{className:"row"},el("button",{type:"button",textContent:"Rename",hint:"Rename this file in the library. You can undo this",onclick:()=>rename([r.id])}),el("button",{type:"button",textContent:"Show details",hint:"Open the details of this item",onclick:guard(()=>openItem(r.id))})))));
 }
 async function openGroups(){showPeople("groups");const g=await api("/api/groups");drawGroups(g);await overview()}
 function drawGroups(g){
@@ -285,33 +380,100 @@ function drawGroups(g){
   const name=el("input",{id:"g-name",placeholder:"Name, e.g. Rental Flat"}),about=el("textarea",{id:"g-about",rows:2,placeholder:"What belongs here? e.g. Lease, rent, repairs and bills for the flat at 5 Hill Road"}),
     section=el("select",{id:"g-section"},el("option",{value:"document",textContent:"Documents"}),el("option",{value:"media",textContent:"Photos and videos"}));
   const item=x=>{const t=el("textarea",{rows:2,value:x.description,ariaLabel:"Description of "+x.name});return el("div",{className:"group"},el("b",{textContent:x.name}),el("span",{className:"dim",textContent:`  ${x.used} item${x.used===1?"":"s"}`}),t,
-    el("div",{className:"row"},el("button",{type:"button",textContent:"Save description",onclick:()=>save({name:x.name,description:t.value})}),el("button",{type:"button",textContent:"Check sorted items for this group",disabled:j.running,onclick:()=>check(x.name)}),x.custom?el("button",{type:"button",textContent:"Remove",onclick:()=>save({remove:x.name})}):null))};
+    el("div",{className:"row"},el("button",{type:"button",textContent:"Save description",hint:"The AI uses this text when it sorts",onclick:()=>save({name:x.name,description:t.value})}),el("button",{type:"button",textContent:"Check sorted items for this group",hint:"The AI suggests items that fit here. Nothing moves until you accept",disabled:j.running,onclick:()=>check(x.name)}),x.custom?el("button",{type:"button",textContent:"Remove",hint:"Remove this group. Only possible when it holds no items",onclick:()=>save({remove:x.name})}):null))};
   const list=(title,rows)=>rows.length?el("details",{open:rows[0].custom},el("summary",{textContent:title}),...rows.map(item)):"";
   box.replaceChildren(el("h3",{textContent:"Suggested moves"}),
     el("p",{className:"dim",textContent:j.running?`Checking sorted items: ${j.done} of ${j.total||"…"}`:j.error?j.error:g.moves.length?"Nothing moves until you accept it.":"No suggestions. After adding a group, check the items you already sorted."}),
-    g.moves.length>1?el("button",{type:"button",className:"main",textContent:`Accept all ${g.moves.length}`,onclick:()=>decideMoves(g.moves.map(m=>m.id),true)}):"",
-    ...g.moves.map(m=>el("div",{className:"group"},el("button",{type:"button",className:"link",textContent:m.title,onclick:guard(()=>show(m.id))}),el("div",{textContent:`${m.old} → ${m.new}`}),el("div",{className:"dim",textContent:m.note}),
-      el("div",{className:"row"},el("button",{type:"button",className:"main",textContent:m.filed?"Move":"Change group",onclick:()=>decideMoves([m.id],true)}),el("button",{type:"button",textContent:"Keep where it is",onclick:()=>decideMoves([m.id],false)})))),
+    g.moves.length>1?el("button",{type:"button",className:"main",textContent:`Accept all ${g.moves.length}`,hint:"Accept every suggestion below. Filed items move to the new folder; undo moves them back",onclick:()=>decideMoves(g.moves.map(m=>m.id),true)}):"",
+    ...g.moves.map(m=>el("div",{className:"group"},el("button",{type:"button",className:"link",textContent:m.title,hint:"Open the details of this item",onclick:guard(()=>openItem(m.id))}),el("div",{textContent:`${m.old} → ${m.new}`}),el("div",{className:"dim",textContent:m.note}),
+      el("div",{className:"row"},el("button",{type:"button",className:"main",textContent:m.filed?"Move":"Change group",hint:m.filed?"Move the file to the new group's folder. You can undo this":"Change the group. The file is not moved",onclick:()=>decideMoves([m.id],true)}),el("button",{type:"button",textContent:"Keep where it is",hint:"Decline. This suggestion does not come back",onclick:()=>decideMoves([m.id],false)})))),
     el("h3",{textContent:"New group"}),el("p",{className:"dim",textContent:"The AI sorts by the description, so say what belongs in the group in your own words."}),
     el("label",{textContent:"Name"},name),el("label",{textContent:"Description"},about),el("label",{textContent:"For"},section),
-    el("div",{className:"row"},el("button",{type:"button",className:"main",textContent:"Add and check sorted items",disabled:j.running,onclick:guard(async()=>{const before=new Set(g.groups.map(x=>x.name)),r=await api("/api/groups",{name:name.value,description:about.value,section:section.value});
+    el("div",{className:"row"},el("button",{type:"button",className:"main",textContent:"Add and check sorted items",hint:"Save the group, then let the AI suggest sorted items that fit it",disabled:j.running,onclick:guard(async()=>{const before=new Set(g.groups.map(x=>x.name)),r=await api("/api/groups",{name:name.value,description:about.value,section:section.value});
       const added=r.groups.find(x=>!before.has(x.name));if(!added){drawGroups(r);return say("That group exists; its description was updated")}await check(added.name)})}),
-      el("button",{type:"button",textContent:"Check everything against all groups",disabled:j.running,onclick:()=>check(null)})),
+      el("button",{type:"button",textContent:"Check everything against all groups",hint:"The AI compares every sorted item with all groups. This can take a while",disabled:j.running,onclick:()=>check(null)})),
     list("Your groups",g.groups.filter(x=>x.custom)),list("Built-in document groups",g.groups.filter(x=>!x.custom&&x.section==="document")),list("Built-in photo and video groups",g.groups.filter(x=>!x.custom&&x.section==="media")));
 }
 function drawGroupsLater(){poll=setTimeout(guard(async()=>{if(pane!=="groups")return;/INPUT|TEXTAREA/.test(document.activeElement.tagName)?drawGroupsLater():await openGroups()}),1000)}
 
-let typing;$("q").oninput=()=>{showPeople(false);clearTimeout(typing);typing=setTimeout(guard(refresh),200)};
-$("order").onchange=guard(()=>load());$("more").onclick=guard(()=>load(true));
-$("nav-toggle").onclick=()=>{const open=$("nav").classList.toggle("open");$("nav-toggle").setAttribute("aria-expanded",String(open))};
-$("confident").onclick=guard(async()=>{const r=await api("/api/approve-confident",{});say(`${r.approved} approved`);await refresh()});
-const batch=(path,key,word,payloadFn=()=>({}))=>guard(async()=>{
-  say("Working…");const r=await api(path,payloadFn());
-  const detailErr=r.errors.map(([name,err])=>`${name}: ${err}`).join("; ");
-  const verb=typeof word==="function"?word():word;
-  say(`${r[key]} ${verb}`+(r.errors.length?`, ${r.errors.length} failed (${detailErr})`:""),r.errors.length>0);
-  if(current)await show(current.id);await refresh();
+// One shared hint for everything with data-hint: on mouse hover, and on keyboard focus.
+const tip=$("tip");let tipTimer;
+function hideTip(){clearTimeout(tipTimer);if(tip.matches(":popover-open"))tip.hidePopover()}
+function showTip(n){
+  hideTip();
+  tipTimer=setTimeout(()=>{
+    if(!n.isConnected)return;
+    tip.textContent=n.dataset.hint;tip.style.left=tip.style.top="0";tip.showPopover();  // a popover, so that it also shows above an open dialog
+    const r=n.getBoundingClientRect(),t=tip.getBoundingClientRect(),below=r.bottom+6;
+    tip.style.left=Math.max(8,Math.min(r.left,innerWidth-t.width-8))+"px";
+    tip.style.top=(below+t.height>innerHeight-8?Math.max(8,r.top-t.height-6):below)+"px";
+  },400);
+}
+const hinted=e=>e.target.closest?.("[data-hint]");
+document.addEventListener("pointerover",e=>{
+  if(e.pointerType!=="mouse")return;
+  if(e.target===tip){clearTimeout(tipTimer);return}
+  const n=hinted(e);if(n){if(!n.contains(e.relatedTarget))showTip(n)}else{clearTimeout(tipTimer);tipTimer=setTimeout(hideTip,150)}
 });
-$("apply").onclick=batch("/api/apply","applied",()=>$("apply-mode").value==="move"?"moved into the library":"copied into the library",()=>({move:$("apply-mode").value==="move"}));
-$("undo").onclick=batch("/api/undo","undone","put back as before");
-guard(refresh)();
+document.addEventListener("focusin",e=>{const n=hinted(e);if(n?.matches(":focus-visible"))showTip(n);else hideTip()});
+for(const type of ["focusout","pointerdown","keydown"])document.addEventListener(type,hideTip,true);
+document.addEventListener("scroll",hideTip,true);
+document.querySelectorAll("[data-hint]").forEach(n=>describe(n,n.dataset.hint));
+
+let typing;$("q").oninput=()=>{showPeople(false);clearTimeout(typing);typing=setTimeout(guard(()=>refresh(false)),200)};
+$("order").onchange=guard(()=>load());$("more").onclick=guard(()=>load({append:true}));
+$("nav-toggle").onclick=()=>{const open=$("nav").classList.toggle("open");$("nav-toggle").setAttribute("aria-expanded",String(open))};
+/** Show how far the filing is: until `work` ends, or without it until the server says that nothing runs. */
+async function followFiling(work){
+  let ended=false;work?.then(()=>ended=true,()=>ended=true);
+  const wait=()=>new Promise(r=>setTimeout(r,300));
+  if(work)await wait();
+  for(let seen=false;!ended;await wait()){
+    const p=await api("/api/progress").catch(()=>null);
+    if(ended)return;
+    if(p?.running){seen=true;say(`Filing ${p.done} of ${p.total}`,BUSY)}
+    else if(!work){if(seen){say("Filing has ended");await refresh()}return}
+  }
+}
+/** Bring an open pane up to date, keeping text that was typed but not saved. */
+async function refreshPane(){
+  const open={people:openPeople,groups:openGroups,names:openNames}[pane];if(!open)return;
+  const key=n=>n.id||n.ariaLabel,fields=()=>[...$("people").querySelectorAll("input,textarea,select")];
+  const typed=pane==="people"?[]:fields().map(n=>[key(n),n.value]),unfolded=[...$("people").querySelectorAll("details[open]>summary")].map(n=>n.textContent);
+  await open();
+  for(const n of fields()){const was=typed.find(([k])=>k===key(n));if(was)n.value=was[1]}
+  for(const n of $("people").querySelectorAll("details>summary"))if(unfolded.includes(n.textContent))n.parentElement.open=true;
+}
+/** Work on many items. The button rests a moment afterwards, so that a double click never starts a second round. */
+const batch=(id,path,doing,done,payload=()=>({}))=>guard(async()=>{
+  if(writing)throw stillBusy();
+  if(held.has(id)||!canLeave())return;
+  const body=payload(),focused=document.activeElement===$(id),rest=new Promise(r=>setTimeout(r,800));
+  held.add(id);setButtons();
+  try{
+    say(doing+"…",BUSY);
+    const work=api(path,body);
+    if(id==="apply")followFiling(work);
+    const r=await work,errors=r.errors||[];
+    say(done(r,body)+(errors.length?`, ${errors.length} failed (${errors.map(([name,err])=>`${name}: ${err}`).join("; ")})`:""),errors.length>0);
+    if(current&&!edited())await show(current.id);
+  }finally{
+    try{await refresh();await refreshPane()}finally{
+      await rest;held.delete(id);setButtons();
+      if(focused&&document.activeElement===document.body)$(id).focus();
+    }
+  }
+});
+$("confident").onclick=batch("confident","/api/approve-confident","Approving",r=>`${r.approved} approved`);
+$("apply").onclick=batch("apply","/api/apply","Filing",(r,b)=>`${r.applied} ${b.move?"moved":"copied"} into the library`,()=>({move:$("apply-mode").value==="move"}));
+$("undo").onclick=batch("undo","/api/undo","Undoing",r=>r.message,()=>({batch:last.undo_batch}));
+guard(async()=>{
+  const start=new URLSearchParams(location.search),queue=start.get("queue"),order=start.get("order");
+  const panes={quarantined:openQuarantined,people:openPeople,groups:openGroups,names:openNames};
+  $("q").value=start.get("q")||"";
+  if([...$("order").options].some(o=>o.value===order))$("order").value=order;
+  if(Object.hasOwn(panes,queue))return panes[queue]();
+  if(queue==="all")status="";else if(STATUSES.some(([key])=>key&&key===queue))status=queue;
+  await refresh(false);
+})();
+guard(followFiling)();  // the page may have been reloaded while filing went on

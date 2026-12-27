@@ -83,7 +83,7 @@ def search(db, query="", limit=50, offset=0, order="relevance"):
 
 
 def facets(db, per_facet=30) -> dict:
-    out = {facet: [] for facet in FACETS}
+    out: dict[str, list[tuple[str, int]]] = {facet: [] for facet in FACETS}
     for r in db.execute("SELECT facet, name, count(*) n FROM tags GROUP BY facet, name ORDER BY n DESC, name"):
         if len(out[r["facet"]]) < per_facet:
             out[r["facet"]].append((r["name"], r["n"]))

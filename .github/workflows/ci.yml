@@ -26,3 +26,18 @@ jobs:
       - name: Run ruff
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
         run: uvx ruff check src tests evals
+      - name: Run mypy
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
+        run: uvx mypy src
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install Chromium
+        run: uv run --no-project --python 3.13 --with '.[dev]' playwright install --with-deps chromium
+      - name: Test the review page
+        run: uv run --no-project --python 3.13 --with '.[dev]' python -m unittest tests.test_review_page -v
+        env:
+          PYTHONPATH: src

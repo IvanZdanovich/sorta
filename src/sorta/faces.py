@@ -10,6 +10,7 @@ import hashlib
 import importlib.util
 import urllib.request
 from pathlib import Path
+from typing import Any
 
 from . import db as store
 from . import organize
@@ -218,7 +219,7 @@ def judge(vector, good, bad, strangers) -> tuple[str | None, str | None, float]:
             continue  # the closest known example says "not this person"
         # one example alone is weak evidence, so ask for a little more
         scores[name] = sum(sims[:2]) / 2 if len(sims) > 1 else sims[0] - 0.05
-    ranked = sorted(scores, key=scores.get, reverse=True)
+    ranked = sorted(scores, key=lambda name: scores[name], reverse=True)
     if not ranked:
         return None, None, 0.0
     best = scores[ranked[0]]
@@ -318,7 +319,7 @@ def learn(db, folder: Path, state: Path, helper, engine) -> list[str]:
 def overview(db, max_groups=40) -> dict:
     """What the People page shows: known people, doubtful matches to confirm, unnamed faces in groups."""
     import numpy as np
-    people = {}
+    people: dict[str, list[int]] = {}
     for r in db.execute("SELECT name, negative, count(*) n FROM people GROUP BY name, negative"):
         people.setdefault(r["name"], [0, 0, 0])[r["negative"]] += r["n"]
     for r in db.execute("SELECT person, label, count(*) n FROM faces WHERE person IS NOT NULL GROUP BY person, label"):
@@ -327,7 +328,8 @@ def overview(db, max_groups=40) -> dict:
         entry[0] += r["n"] if r["label"] == "user" else 0
     ask = [dict(id=r["id"], file=r["file_id"], name=r["guess"]) for r in db.execute(
         "SELECT * FROM faces WHERE label='' AND guess IS NOT NULL ORDER BY abs(score-?) LIMIT 24", (MATCH,))]
-    groups, centres = [], np.zeros((0, 128), "float32")
+    groups: list[dict[str, Any]] = []
+    centres = np.zeros((0, 128), "float32")
     for r in db.execute("SELECT id, vector FROM faces WHERE label='' AND guess IS NULL ORDER BY id"):
         v = np.frombuffer(r["vector"], "float32")
         sims = centres @ v
@@ -342,7 +344,7 @@ def overview(db, max_groups=40) -> dict:
             groups.append({"ids": [r["id"]], "sum": v})
             centres = np.vstack([centres, v])
     groups.sort(key=lambda g: -len(g["ids"]))
-    chosen = {}
+    chosen: dict[str, list[int]] = {}
     for r in db.execute("SELECT id, person FROM faces WHERE label='user' ORDER BY id DESC"):
         chosen.setdefault(r["person"], []).append(r["id"])
     return {"ready": True, "people": [dict(name=n, examples=e, counter=c, faces=f, ids=chosen.get(n, [])[:60]) for n, (e, c, f) in sorted(people.items())],
@@ -354,16 +356,21 @@ def forget(db, name: str) -> bool:
     before = {r[0]: names_in(db, r[0]) for r in db.execute("SELECT DISTINCT file_id FROM faces WHERE person=?", (name,)).fetchall()}
     n = db.execute("DELETE FROM people WHERE name=?", (name,)).rowcount
     n += db.execute("UPDATE faces SET person=NULL, guess=NULL, label='' WHERE person=? OR guess=?", (name, name)).rowcount
-    rematch(db, before)
+    if importlib.util.find_spec("numpy"):
+        rematch(db, before)
+    else:  # deleting must work without the face package; the other faces keep their names
+        _retag(db, before)
+        db.commit()
     return n > 0
 
 
 def forget_all(db, state: Path):
-    for name in _examples(db)[0]:
-        forget(db, name)
+    """Drop all face data, and the person tags that came from it. Needs none of the optional packages."""
+    before = {r[0]: names_in(db, r[0]) for r in db.execute("SELECT DISTINCT file_id FROM faces WHERE person IS NOT NULL").fetchall()}
     db.execute("DELETE FROM people")
     db.execute("DELETE FROM faces")
     db.execute("UPDATE files SET faces_scanned=0")
+    _retag(db, before)
     db.commit()
     for crop in (state / "faces").glob("*.jpg"):
         crop.unlink()  # crops made by Sorta, not user files

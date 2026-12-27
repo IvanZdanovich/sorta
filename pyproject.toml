@@ -4,19 +4,27 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sorta"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Local-AI review, sorting, tagging and search for documents, photos and videos"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
 faces = ["opencv-python-headless>=4.8,<6"]
 media = ["pillow>=12,<14", "pillow-heif>=1.1,<2", "pypdfium2>=5,<6"]
-dev = ["numpy>=1.26", "ruff>=0.8", "mypy>=1.11"]
+dev = ["numpy>=1.26", "ruff>=0.8", "mypy>=1.11", "playwright>=1.60,<2", "axe-playwright-python>=0.1.10,<0.2"]
 
 [project.scripts]
 sorta = "sorta.cli:main"
+
+[tool.hatch.version]
+path = "src/sorta/__init__.py"
+
+[tool.hatch.build.targets.sdist]
+only-include = ["src", "tests", "evals", "docs", "CHANGELOG.md"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/sorta"]

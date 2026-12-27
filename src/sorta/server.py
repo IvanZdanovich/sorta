@@ -9,6 +9,7 @@ import threading
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from . import db as store
@@ -21,9 +22,18 @@ UI_DIR = Path(__file__).parent / "ui"
 PAGE = UI_DIR / "index.html"
 CSS = UI_DIR / "app.css"
 JS = UI_DIR / "app.js"
-CSP = "default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'"
+CSP = ("default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; "
+       "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 MAX_BODY = 1_048_576
-COOKIE_NAME = "sorta_session"
+EXPIRED = """<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">
+<title>This link has expired - Sorta</title>
+<h1>This link has expired</h1>
+<p>Run <code>sorta review</code> again and open the new link.</p>
+</html>
+"""
+PAGE_SIZE, MAX_PAGE_SIZE = 60, 300
 
 
 class BadRequest(Exception):
@@ -32,6 +42,28 @@ class BadRequest(Exception):
 
 class PayloadTooLarge(Exception):
     pass
+
+
+def whole_number(raw) -> int:
+    """An id or offset that the database can hold."""
+    if not re.fullmatch(r"[0-9]{1,19}", str(raw)) or int(raw) >= 2 ** 63:
+        raise BadRequest("That number is out of range")
+    return int(raw)
+
+
+def id_list(body) -> list[int]:
+    ids = body.get("ids")
+    if not isinstance(ids, list) or not all(type(i) is int for i in ids):
+        raise BadRequest("Unknown items")
+    return [whole_number(i) for i in ids]
+
+
+def text(body, key, default=None) -> str:
+    """A text value of the request, or `default` if it is missing."""
+    value = body.get(key, default)
+    if not isinstance(value, str):
+        raise BadRequest(f"The value for {key} must be text")
+    return value
 
 
 def to_json(db, f, detail=False):
@@ -49,31 +81,36 @@ def to_json(db, f, detail=False):
         out["target"] = organize.location(db, f) or (str(organize.target_for(db, f, known)) if f["date"] else "")
         out["categories"] = known.names(f["kind"])
         out["faces"] = faces.in_file(db, f["id"]) if f["kind"] not in ("document", "folder") and faces.ready() else None
+        out["finder"] = sys.platform == "darwin"
         if f["kind"] == "folder":
             out["entries"] = [{"path": rel, "size": size} for rel, size, _ in store.get_folder_entries(db, f["id"])]
     return out
 
 
 def clean_changes(f, body, names) -> dict:
-    changes = {}
+    changes: dict[str, Any] = {}
     if "title" in body:
-        changes["title"] = str(body["title"]).strip()[:120]
+        changes["title"] = text(body, "title").strip()[:120]
         if not changes["title"]:
             raise BadRequest("Title cannot be empty")
     if "summary" in body:
-        changes["summary"] = str(body["summary"]).strip()[:1000]
+        changes["summary"] = text(body, "summary").strip()[:1000]
     if "category" in body:
         if body["category"] not in names:
-            raise BadRequest("Unknown category")
+            raise BadRequest("Unknown group")
         changes["category"] = body["category"]
     if "date" in body and body["date"] != f["date"]:
-        changes["date"] = parse_date(body["date"])
+        changes["date"] = parse_date(text(body, "date"))
         if not changes["date"]:
             raise BadRequest("Date must be a past day written as YYYY-MM-DD")
     if "tags" in body:
         if not isinstance(body["tags"], list):
             raise BadRequest("Tags must be a list")
-        changes["tags"] = [t for t in map(parse_tag, body["tags"]) if t]
+        parsed = [(raw, parse_tag(raw)) for raw in body["tags"]]
+        unusable = [raw for raw, tag in parsed if not tag]
+        if unusable:
+            raise BadRequest(f"“{unusable[0]}” cannot be a tag. Use letters or digits, such as topic:garden")
+        changes["tags"] = [tag for _, tag in parsed]
     if "status" in body:
         if body["status"] not in ("analyzed", "approved", "skipped") or f["status"] in ("applied", "pending", "error", "quarantined"):
             raise BadRequest("This item cannot change to that status")
@@ -88,6 +125,7 @@ def make_server(library: Path, port=0):
     state, token, write_lock, job_lock = library / ".sorta", secrets.token_urlsafe(24), threading.Lock(), threading.Lock()
 
     job = dict(running=False, done=0, total=0, found=0, error="")
+    filing = dict(running=False, done=0, total=0)  # read by the page while its filing request runs
 
     def update_job(**fields):
         with job_lock:
@@ -103,6 +141,16 @@ def make_server(library: Path, port=0):
         finally:
             db.close()
             update_job(running=False)
+
+    def file_approved(db, move):
+        def report(n, total):
+            with job_lock:
+                filing.update(running=True, done=n, total=total)
+        try:
+            return organize.apply(db, library, move, progress=report)
+        finally:
+            with job_lock:
+                filing.update(running=False)
 
     def group_page(db):
         used = {r[0]: r[1] for r in db.execute("SELECT category, count(*) FROM files GROUP BY category")}
@@ -149,7 +197,7 @@ def make_server(library: Path, port=0):
                 jar.load(raw)
             except Exception:
                 return ""
-            morsel = jar.get(COOKIE_NAME)
+            morsel = jar.get(cookie_name)
             return morsel.value if morsel else ""
 
         def handle_request(self, method):
@@ -166,9 +214,11 @@ def make_server(library: Path, port=0):
             cookie_token = self._cookie_token()
             given = header_token or query_token or cookie_token
             if not secrets.compare_digest(given.encode(), token.encode()):
+                if method == "GET" and url.path == "/":
+                    return self.reply(EXPIRED.encode(), 403, ctype="text/html; charset=utf-8")
                 return self.reply({"error": "Open the link that `sorta review` printed"}, 403)
             if method == "GET" and url.path == "/" and query_token:
-                cookie = f"{COOKIE_NAME}={token}; HttpOnly; SameSite=Strict; Path=/"
+                cookie = f"{cookie_name}={token}; HttpOnly; SameSite=Strict; Path=/"
                 return self.reply(b"", 302, ctype="text/plain", extra_headers={"Location": "/", "Set-Cookie": cookie})
             if method == "POST" and not header_token:
                 origin = self.headers.get("Origin")
@@ -187,7 +237,10 @@ def make_server(library: Path, port=0):
                     raise BadRequest("Invalid Content-Length")
                 if length > MAX_BODY:
                     raise PayloadTooLarge("Request body is too large")
-                body = json.loads(self.rfile.read(length) or b"{}")
+                try:
+                    body = json.loads(self.rfile.read(length) or b"{}")
+                except (ValueError, RecursionError) as e:
+                    raise BadRequest("Expected a JSON object") from e
                 if not isinstance(body, dict):
                     raise BadRequest("Expected a JSON object")
                 with write_lock:
@@ -211,7 +264,7 @@ def make_server(library: Path, port=0):
 
         def file(self, db, path, suffix=""):
             m = re.fullmatch(r"/api/files/(\d+)" + suffix, path)
-            return store.get(db, int(m[1])) if m else None
+            return store.get(db, whole_number(m[1])) if m else None
 
         def get(self, db, path, args):
             if path == "/":
@@ -221,16 +274,23 @@ def make_server(library: Path, port=0):
             if path == "/app.js":
                 return self.reply(JS.read_bytes(), ctype="text/javascript; charset=utf-8")
             if path == "/api/files":
-                offset = max(0, int(args.get("offset", 0)))
-                rows, total = search.search(db, args.get("q", ""), 60, offset, args.get("order", "relevance"))
+                offset = whole_number(args.get("offset", 0))
+                limit = whole_number(args.get("limit", PAGE_SIZE))
+                if not 1 <= limit <= MAX_PAGE_SIZE:
+                    raise BadRequest(f"The limit must be between 1 and {MAX_PAGE_SIZE}")
+                rows, total = search.search(db, args.get("q", ""), limit, offset, args.get("order", "relevance"))
                 return self.reply({"total": total, "files": [to_json(db, f) for f in rows]})
             if path == "/api/overview":
                 counts = {r[0]: r[1] for r in db.execute("SELECT status, count(*) FROM files GROUP BY status")}
                 moves = len(groups.proposals(db))
                 counts["flagged"] = db.execute("SELECT count(*) FROM files WHERE issue<>'' AND status='analyzed'").fetchone()[0]
                 set_aside = len(organize.set_aside_list(db))
-                undoable = db.execute("SELECT 1 FROM ops WHERE undone=0").fetchone() is not None
-                return self.reply({"counts": counts, "set_aside": set_aside, "facets": search.facets(db), "library": str(library), "undoable": undoable, "moves": moves})
+                undo_batch = organize.latest_batch(db)
+                return self.reply({"counts": counts, "set_aside": set_aside, "facets": search.facets(db), "library": str(library),
+                                   "undoable": undo_batch is not None, "undo_batch": undo_batch, "moves": moves})
+            if path == "/api/progress":
+                with job_lock:
+                    return self.reply(dict(filing))
             if path == "/api/quarantined":
                 return self.reply(organize.set_aside_list(db))
             if path == "/api/groups":
@@ -242,8 +302,9 @@ def make_server(library: Path, port=0):
             if path == "/api/people":
                 return self.reply(faces.overview(db) if faces.ready() else {"ready": False})
             m = re.fullmatch(r"/api/faces/(\d+)/crop", path)
-            if m and (state / "faces" / f"{m[1]}.jpg").is_file():
-                return self.reply((state / "faces" / f"{m[1]}.jpg").read_bytes(), ctype="image/jpeg")
+            crop = state / "faces" / f"{whole_number(m[1])}.jpg" if m else None
+            if crop and crop.is_file():
+                return self.reply(crop.read_bytes(), ctype="image/jpeg")
             f = self.file(db, path)
             if f:
                 return self.reply(to_json(db, f, detail=True))
@@ -259,51 +320,45 @@ def make_server(library: Path, port=0):
                 db.commit()
                 return self.reply({"approved": n})
             if path == "/api/apply":
-                return self.reply(organize.apply(db, library, move=body.get("move") is True))
+                return self.reply(file_approved(db, body.get("move") is True))
             if path == "/api/undo":
-                return self.reply(organize.undo(db, library))
+                return self.reply(organize.undo(db, library, text(body, "batch")))
             if path == "/api/triage":
                 return self.reply(organize.triage(db, library))
             if path == "/api/groups":
                 if body.get("remove"):
-                    groups.remove(db, str(body["remove"]))
+                    groups.remove(db, text(body, "remove"))
                 else:
-                    groups.save(db, body.get("name", ""), body.get("description", ""), body.get("section", "document"))
+                    groups.save(db, text(body, "name", ""), text(body, "description", ""), text(body, "section", "document"))
                 return self.reply(group_page(db))
             if path == "/api/names":
-                names.save_pattern(db, body.get("section"), body.get("pattern", ""))
+                names.save_pattern(db, text(body, "section"), text(body, "pattern", ""))
                 return self.reply(names_page(db))
             if path == "/api/layout":
-                organize.save_layout(db, body.get("layout", ""))
+                organize.save_layout(db, text(body, "layout"))
                 return self.reply(names_page(db))
             if path == "/api/rename":
-                ids = body.get("ids")
-                if not isinstance(ids, list) or not all(type(i) is int for i in ids):
-                    raise BadRequest("Unknown items")
-                return self.reply(organize.rename(db, set(ids)))
+                return self.reply(organize.rename(db, set(id_list(body))))
             if path == "/api/resort":
+                only = text(body, "group") if body.get("group") else None
                 with job_lock:
                     start = not job["running"]
                     if start:
                         job.update(running=True, done=0, total=0, found=0, error="")
                 if start:
-                    threading.Thread(target=resort, args=(body.get("group") or None,), daemon=True).start()
+                    threading.Thread(target=resort, args=(only,), daemon=True).start()
                 return self.reply(group_page(db))
             if path == "/api/moves":
-                ids = body.get("ids")
-                if not isinstance(ids, list) or not all(type(i) is int for i in ids):
-                    raise BadRequest("Unknown items")
+                ids = id_list(body)
                 if body.get("accept") is True:
                     wanted = {f["id"]: f["proposed"] for f in groups.proposals(db) if f["id"] in ids}
                     return self.reply(organize.regroup(db, library, wanted))
                 organize.decline(db, ids)
                 return self.reply({"moved": 0, "errors": []})
             if path == "/api/faces":
-                ids = body.get("ids")
-                if not isinstance(ids, list) or not all(type(i) is int for i in ids) \
-                        or body.get("action") not in ("name", "reject", "ignore", "release"):
+                if body.get("action") not in ("name", "reject", "ignore", "release"):
                     raise BadRequest("Unknown answer")
-                faces.answer(db, ids, body["action"], body.get("person", ""))
+                faces.answer(db, id_list(body), body["action"], text(body, "person", "") if body.get("person") else "")
                 return self.reply(faces.overview(db))
             f = self.file(db, path, "/split")
             if f:
@@ -323,7 +378,7 @@ def make_server(library: Path, port=0):
                     helper.close()
             m = re.fullmatch(r"/api/quarantined/(\d+)/put-back", path)
             if m:
-                return self.reply(organize.put_back_op(db, library, int(m[1])))
+                return self.reply(organize.put_back_op(db, library, whole_number(m[1])))
             f = self.file(db, path, "/put-back")
             if f:
                 return self.reply(organize.put_back(db, library, f["id"]))
@@ -361,6 +416,7 @@ def make_server(library: Path, port=0):
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.daemon_threads = True
+    cookie_name = f"sorta_session_{server.server_address[1]}"  # browsers share cookies between ports
     return server, f"http://127.0.0.1:{server.server_address[1]}/?t={token}"
 
 

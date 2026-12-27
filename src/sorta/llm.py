@@ -6,6 +6,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import Any
 
 URL = os.environ.get("SORTA_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 MODEL = os.environ.get("SORTA_MODEL", "gemma4:e4b")
@@ -47,7 +48,7 @@ def check():
 
 
 def ask(system: str, prompt: str, images: list[Path], schema: dict) -> dict:
-    message = {"role": "user", "content": prompt}
+    message: dict[str, Any] = {"role": "user", "content": prompt}
     if images:
         message["images"] = [base64.b64encode(p.read_bytes()).decode() for p in images]
     payload = {

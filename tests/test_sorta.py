@@ -7,6 +7,7 @@ import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -151,6 +152,44 @@ class OrganizeTest(Base):
         self.assertEqual(organize.undo(self.db, self.lib)["undone"], 1)
         self.assertFalse((self.lib / "Documents").exists())
         self.assertTrue(src.exists())
+
+    def test_undo_says_what_it_reversed(self):
+        def undone():
+            return organize.undo(self.db, self.lib)["message"]
+        self.assertEqual(undone(), "Nothing to undo")
+        for n in range(2):
+            self.put(f"{n}.txt", INVOICE + str(n))
+        self.ingest()
+        self.approve()
+        organize.apply(self.db, self.lib)
+        organize.regroup(self.db, self.lib, {1: "Health"})
+        names.save_pattern(self.db, "document", "{title}")
+        organize.rename(self.db)
+        self.assertEqual(undone(), "2 old names restored")
+        self.assertEqual(undone(), "1 moved back to the previous group")
+        self.assertEqual(undone(), "2 taken out of the library. The copies are in _To Verify/Undone Copies")
+        self.assertEqual(len(list((self.lib / organize.VERIFY / "Undone Copies").iterdir())), 2)
+        self.approve()
+        organize.apply(self.db, self.lib, move=True)
+        self.assertEqual(undone(), "2 moved back")
+        self.approve()
+        organize.apply(self.db, self.lib)
+        Path(self.only()["library_path"]).unlink()
+        self.assertEqual(undone(), "1 taken out of the library. The copies are in _To Verify/Undone Copies. "
+                                   "1 was no longer in the library")
+        (self.src / "empty.txt").touch()
+        self.ingest()
+        organize.triage(self.db, self.lib)
+        self.assertEqual(undone(), "1 moved back")
+
+    def test_apply_reports_progress(self):
+        for n in range(3):
+            self.put(f"{n}.txt", INVOICE + str(n))
+        self.ingest()
+        self.approve()
+        seen = []
+        organize.apply(self.db, self.lib, ids={1, 3}, progress=lambda n, total: seen.append((n, total)))
+        self.assertEqual(seen, [(0, 2), (1, 2), (2, 2)])
 
     def test_move_then_undo_restores_original(self):
         src = self.put("scan.txt")
@@ -525,6 +564,52 @@ class FacesTest(Base):
         self.assertEqual(store.get_tags(self.db, 1), [])
 
 
+class ForgetWithoutFacePackageTest(Base):
+    """Stored face data must be removable after the optional packages are gone."""
+
+    def setUp(self):
+        super().setUp()
+        for blocked in (mock.patch.dict(sys.modules, numpy=None, cv2=None), mock.patch.object(faces, "ready", return_value=False)):
+            blocked.start()
+            self.addCleanup(blocked.stop)
+        self.put("a.txt")
+        self.ingest()
+        self.crops = self.lib / ".sorta/faces"
+        self.crops.mkdir()
+        vector = b"\0" * 512
+        for face_id, person, label in ((1, "Anna", "user"), (2, "Ben", ""), (3, None, "")):
+            self.db.execute("INSERT INTO faces(id,file_id,vector,person,label) VALUES(?,1,?,?,?)", (face_id, vector, person, label))
+            (self.crops / f"{face_id}.jpg").write_bytes(b"crop")
+        self.db.executemany("INSERT INTO people(name,source,vector) VALUES(?,'x',?)", [("Anna", vector), ("Ben", vector)])
+        store.set_tags(self.db, 1, [("topic", "garden"), ("person", "anna"), ("person", "ben"), ("person", "typed-by-hand")])
+        self.db.commit()
+
+    def forget(self, *args):
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(out):
+            return cli.main(["--library", str(self.lib), "faces", "forget", *args]), out.getvalue()
+
+    def left(self):
+        return ([r[0] for r in self.db.execute("SELECT name FROM people ORDER BY name")],
+                [r[0] for r in self.db.execute("SELECT person FROM faces ORDER BY id")],
+                sorted(name for facet, name in store.get_tags(self.db, 1) if facet == "person"))
+
+    def test_everyone(self):
+        self.assertEqual(self.forget("--everyone"), (0, "Forgotten\n"))
+        self.assertEqual(self.left(), ([], [], ["typed-by-hand"]))
+        self.assertEqual(list(self.crops.iterdir()), [])
+        self.assertIn(("topic", "garden"), store.get_tags(self.db, 1))
+
+    def test_one_person(self):
+        self.assertEqual(self.forget("Anna"), (0, "Forgotten\n"))
+        self.assertEqual(self.left(), (["Ben"], [None, "Ben", None], ["ben", "typed-by-hand"]))
+
+    def test_unknown_name_is_reported(self):
+        code, out = self.forget("Nobody")
+        self.assertEqual(code, 1)
+        self.assertIn("exact name", out)
+        self.assertEqual(self.left()[0], ["Anna", "Ben"])
+
+
 class SearchTest(Base):
     def setUp(self):
         super().setUp()
@@ -547,6 +632,20 @@ class SearchTest(Base):
             with contextlib.redirect_stdout(out):
                 self.assertEqual(cli.main(["--library", str(self.lib), "search", *query]), 0)
             self.assertIn(f"{count} found", out.getvalue())
+
+    def test_cli_says_how_many_it_shows(self):
+        for n in range(3):
+            self.put(f"more {n}.txt", f"{INVOICE} {n}")
+        self.ingest()
+        for args, wanted in ((["hosting", "--limit", "2"], "Showing 2 of 4"), (["--limit=2", "-tag:beach"], "Showing 2 of 4"),
+                             (["--limit", "9", "hosting"], "4 found"), (["hosting"], "4 found")):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(cli.main(["--library", str(self.lib), "search", *args]), 0)
+            self.assertIn(wanted, out.getvalue().splitlines()[-1], args)
+        for bad in ("0", "x"):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                cli.main(["--library", str(self.lib), "search", "hosting", "--limit", bad])
 
     def test_hostile_input_is_harmless(self):
         for query in ('"', "NEAR(", "a' OR 1=1 --", "* AND", "tag:", "foo:bar", "-", "%", "tag:%"):
@@ -597,6 +696,59 @@ class ServerTest(Base):
                 code, body = self.call("/api/files/1/reveal", {})
         self.assertEqual((code, body), (200, {"ok": True}))
 
+    def test_page_size_is_limited(self):
+        for n in range(3):
+            self.put(f"more {n}.txt", f"{INVOICE} {n}")
+        self.ingest()
+        self.assertEqual([len(self.call(f"/api/files?limit={n}")[1]["files"]) for n in (1, 3, 300)], [1, 3, 4])
+        for bad in ("0", "301", "x", "-1"):
+            self.assertEqual(self.call(f"/api/files?limit={bad}")[0], 400, bad)
+
+    def test_expired_link_gets_a_page_that_says_what_to_do(self):
+        for path in ("/", "/?t=old"):
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(self.base + path)
+            page = ctx.exception.read().decode()
+            self.assertEqual((ctx.exception.code, ctx.exception.headers["Content-Type"]), (403, "text/html; charset=utf-8"))
+            self.assertIn("This link has expired", page)
+            self.assertIn("sorta review", page)
+        self.assertEqual(self.call("/api/overview", **{"X-Sorta-Token": "old"})[0], 403)  # still JSON
+
+    def test_no_other_page_can_frame_this_one(self):
+        with urllib.request.urlopen(urllib.request.Request(self.base + "/", headers={"X-Sorta-Token": self.token})) as page:
+            policies = [page.headers["Content-Security-Policy"]]
+        for path, headers in (("/", {}), ("/api/files/999", {"X-Sorta-Token": self.token})):
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(urllib.request.Request(self.base + path, headers=headers))
+            policies.append(ctx.exception.headers["Content-Security-Policy"])
+        for policy in policies:
+            self.assertIn("frame-ancestors 'none'", policy)
+
+    def test_malformed_requests_get_a_plain_400(self):
+        huge = 10 ** 30
+        for path in (f"/api/files/{huge}", f"/api/files/{huge}/preview", f"/api/faces/{huge}/crop", f"/api/files?offset={huge}",
+                     "/api/files?offset=-1", "/api/files?offset=x"):
+            self.assertEqual(self.call(path)[0], 400, path)
+        for path, body in ((f"/api/files/{huge}", {}), (f"/api/quarantined/{huge}/put-back", {}), ("/api/rename", {"ids": [huge]}),
+                           ("/api/moves", {"ids": [huge]}), ("/api/moves", {"ids": [-1], "accept": True}),
+                           ("/api/faces", {"ids": [huge], "action": "ignore"}),
+                           ("/api/names", {"section": ["media"]}), ("/api/names", {"section": "media", "pattern": ["{title}"]}),
+                           ("/api/groups", {"name": "Boat", "description": "Boats", "section": ["document"]}),
+                           ("/api/groups", {"name": ["Boat"], "description": "Boats"}), ("/api/groups", {"remove": ["Boat"]}),
+                           ("/api/resort", {"group": ["Travel"]}), ("/api/layout", {"layout": ["year"]}), ("/api/layout", {}),
+                           ("/api/files/1", {"title": ["x"]}), ("/api/files/1", {"date": 5}), ("/api/files/1", {"category": ["Travel"]}),
+                           ("/api/files/1", {"status": ["approved"]}), ("/api/files/1", [])):
+            code, answer = self.call(path, body)
+            self.assertEqual(code, 400, (path, body))
+            self.assertNotRegex(answer["error"], r"Traceback|unhashable|invalid literal|Python|too large to convert")
+        self.assertFalse(self.call("/api/groups")[1]["job"]["running"])
+
+    def test_deeply_nested_body_is_refused(self):
+        req = urllib.request.Request(self.base + "/api/files/1", b"[" * 200_000, {"X-Sorta-Token": self.token})
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req)
+        self.assertEqual(ctx.exception.code, 400)
+
     def test_review_flow(self):
         self.assertEqual(self.call("/api/files?q=acme")[1]["total"], 1)
         self.assertEqual(self.call("/api/files/1", {"category": "../x"})[0], 400)
@@ -607,22 +759,49 @@ class ServerTest(Base):
         self.assertEqual(self.call("/api/files/1", {"date": "2020-01-01"})[0], 400)
         code, f = self.call("/api/files/1", {"category": "Health", "title": "Renamed"})
         self.assertIn("/Health/", f["target"])
-        self.assertEqual(self.call("/api/undo", {})[1]["undone"], 1)
+        self.assertEqual(self.undo()[1]["undone"], 1)
         self.assertIn("Finance - Invoices/", self.call("/api/files/1")[1]["target"])
         self.assertEqual(self.call("/api/files/1", {"status": "approved"})[0], 400)
-        self.assertEqual(self.call("/api/undo", {})[1]["undone"], 1)
+        self.assertEqual(self.undo()[1]["undone"], 1)
+
+    def undo(self):
+        return self.call("/api/undo", {"batch": self.call("/api/overview")[1]["undo_batch"]})
+
+    def test_undo_reverses_only_the_operation_it_names(self):
+        self.call("/api/files/1", {"status": "approved"})
+        self.call("/api/apply", {})
+        self.call("/api/files/1", {"category": "Health"})
+        latest = self.call("/api/overview")[1]["undo_batch"]
+        self.assertEqual(self.call("/api/undo", {"batch": latest})[1]["undone"], 1)
+        code, body = self.call("/api/undo", {"batch": latest})
+        self.assertEqual(code, 400)
+        self.assertIn("Nothing was undone", body["error"])
+        self.assertEqual(self.call("/api/files/1")[1]["status"], "applied")  # the filing before it still stands
+        for bad in ({}, {"batch": None}, {"batch": ["x"]}):
+            self.assertEqual(self.call("/api/undo", bad)[0], 400, bad)
+        self.assertEqual(self.call("/api/files/1")[1]["status"], "applied")
+        self.undo()
+        overview = self.call("/api/overview")[1]
+        self.assertEqual((overview["undoable"], overview["undo_batch"]), (False, None))
+
+    def test_a_tag_that_cannot_be_stored_is_refused(self):
+        code, body = self.call("/api/files/1", {"tags": ["org:acme", "org:!!"]})
+        self.assertEqual(code, 400)
+        self.assertIn("org:!!", body["error"])
 
     def test_cookie_auth_redirect_and_strict_csp(self):
         class NoRedirect(urllib.request.HTTPRedirectHandler):
             def redirect_request(self, req, fp, code, msg, headers, newurl):
                 return None
 
+        cookie_name = f"sorta_session_{urllib.parse.urlsplit(self.base).port}"  # two libraries can be open at once
         opener = urllib.request.build_opener(NoRedirect)
-        stale_req = urllib.request.Request(self.url, headers={"Cookie": "sorta_session=stale-old-token"})
+        stale_req = urllib.request.Request(self.url, headers={"Cookie": f"{cookie_name}=stale-old-token"})
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             opener.open(stale_req)
         self.assertEqual(ctx.exception.code, 302)
         cookie = ctx.exception.headers["Set-Cookie"]
+        self.assertTrue(cookie.startswith(cookie_name + "="))
         self.assertIn("HttpOnly", cookie)
         self.assertIn("SameSite=Strict", cookie)
         self.assertNotIn("unsafe-inline", ctx.exception.headers["Content-Security-Policy"])
@@ -685,6 +864,31 @@ class ExtractSecurityTest(Base):
         with mock.patch.object(extractor.shutil, "which", return_value=None):
             self.assertIn("Hello DOCX", extractor.extract(docx, "document", self.root / "p1", extractor.MediaHelper()).text)
             self.assertIn("Hello ODT", extractor.extract(odt, "document", self.root / "p2", extractor.MediaHelper()).text)
+
+    def test_a_garbled_helper_reply_costs_one_file(self):
+        """A stand-in helper that answers garbage for one file, and stays confused for as long as it lives."""
+        good = {"text": INVOICE, "labels": [], "images": [], "meta": {}}
+        code = """import sys
+confused = False
+for line in sys.stdin:
+    confused = confused or "bad.pdf" in line
+    sys.stdout.buffer.write(sys.argv[1 if confused else 2].encode("latin-1") + bytes([10]))
+    sys.stdout.flush()
+"""
+        for garbage in ("not json", '"text"', '{"text": "only this"}', '{"text": 1, "labels": [], "images": [], "meta": {}}',
+                        '{"text": "", "labels": [], "images": [1], "meta": {}}', "ÿþ"):
+            with self.subTest(garbage=garbage):
+                command = [sys.executable, "-c", code, garbage, json.dumps(good)]
+                for name in ("bad.pdf", "good.pdf"):
+                    (self.src / name).write_text(name + garbage)
+                scan.scan(self.db, [self.src], self.lib)
+                with mock.patch.object(extractor, "helper_command", return_value=command), \
+                        mock.patch.object(faces, "ready", return_value=False):
+                    self.assertEqual(analyze(self.db, self.lib / ".sorta", use_llm=False), {"analyzed": 2, "failed": 0})
+                bad, fine = (self.db.execute("SELECT * FROM files WHERE name=? ORDER BY id DESC", (n,)).fetchone() for n in ("bad.pdf", "good.pdf"))
+                self.assertEqual((bad["status"], bad["confidence"], bad["issue"]), ("analyzed", "low", ""))
+                self.assertIn("media helper", bad["error"])
+                self.assertEqual((fine["error"], fine["body"]), ("", INVOICE))
 
     def test_find_in_box_handles_unreadable_image(self):
         eng = object.__new__(faces.Engine)

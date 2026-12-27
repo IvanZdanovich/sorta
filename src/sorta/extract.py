@@ -64,6 +64,14 @@ def helper_command() -> list[str]:
     return [sys.executable, "-P", str(PORTABLE)]  # -P: modules next to the script must not shadow others
 
 
+def _is_reply(reply) -> bool:
+    if not isinstance(reply, dict):
+        return False
+    return "error" in reply or (
+        all(isinstance(reply.get(key), kind) for key, kind in (("text", str), ("labels", list), ("images", list), ("meta", dict)))
+        and all(isinstance(item, str) for item in reply["labels"] + reply["images"]))
+
+
 class MediaHelper:
     """Keeps one helper process alive so Vision models load only once."""
 
@@ -83,14 +91,20 @@ class MediaHelper:
             self.proc.stdin.write(json.dumps({"mode": mode, "path": str(path), "prefix": str(prefix)}) + "\n")
             self.proc.stdin.flush()
             line = self.proc.stdout.readline()
+            reply = json.loads(line) if line else None
         except BrokenPipeError:
-            line = ""
+            reply = None
+        except (ValueError, RecursionError) as e:  # not JSON, or not even text
+            self.close()
+            raise ExtractError("The media helper gave an unreadable answer for this file") from e
         finally:
             timer.cancel()
-        if not line:
+        if reply is None:
             self.close()
             raise ExtractError("The media helper crashed or timed out on this file")
-        reply = json.loads(line)
+        if not _is_reply(reply):
+            self.close()  # it may be out of step, so the next file gets a fresh one
+            raise ExtractError("The media helper gave an incomplete answer for this file")
         if "error" in reply:
             broken = reply.get("damaged") and path.suffix.lower().lstrip(".") not in UNSURE
             raise (DamagedError if broken else ExtractError)(reply["error"])
