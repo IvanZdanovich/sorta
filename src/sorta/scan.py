@@ -93,10 +93,22 @@ def walk(root: Path, exclude: Path, auto_folders: bool = True, as_folders: bool 
                 yield ("file", here / name)
 
 
-def scan(db, roots, library: Path, report=lambda msg: None, auto_folders: bool = True, as_folders: bool = False) -> dict:
+def inside(db, roots) -> set[int]:
+    """Items with an original in one of these files or folders."""
+    found: set[int] = set()
+    for root in roots:
+        whole = str(Path(root).expanduser().resolve())
+        prefix = whole.rstrip(os.sep) + os.sep
+        found |= {r["file_id"] for r in db.execute(
+            "SELECT file_id FROM paths WHERE path=? OR substr(path, 1, ?)=?", (whole, len(prefix), prefix))}
+    return found
+
+
+def scan(db, roots, library: Path, report=lambda msg: None, auto_folders: bool = True, as_folders: bool = False,
+         progress=lambda n: None) -> dict:
     counts = dict(new=0, duplicate=0, unchanged=0, unsupported=0, cloud_only=0, failed=0, folders=0)
     library = library.resolve()
-    pending = 0
+    pending = seen = 0
     try:
         for root in roots:
             root = Path(root).expanduser().resolve()
@@ -105,6 +117,8 @@ def scan(db, roots, library: Path, report=lambda msg: None, auto_folders: bool =
             if root == library or library in root.parents:
                 raise ValueError(f"{root} is inside the Sorta library; scan a source folder instead")
             for item_kind, path in walk(root, library, auto_folders=auto_folders, as_folders=as_folders):
+                seen += 1
+                progress(seen)
                 try:
                     status = _register_folder(db, path) if item_kind == "folder" else _register(db, path)
                     counts[status] += 1

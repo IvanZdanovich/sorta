@@ -5,6 +5,8 @@ from . import db as store
 from . import llm
 from .taxonomy import DESCRIPTIONS, DOCUMENT_CATEGORIES, MEDIA_CATEGORIES
 
+FALLBACK = {"document": "Other Documents", "media": "Other"}
+
 
 @dataclass
 class Group:
@@ -18,6 +20,7 @@ class Groups:
     """Built-in groups plus the user's own; the user may also reword built-in descriptions."""
 
     def __init__(self, db):
+        self.own_only = bool(store.setting(db, "own_only", False))
         self.all = {n: Group(n, s, DESCRIPTIONS.get(n, ""), False)
                     for s, names in (("document", DOCUMENT_CATEGORIES), ("media", MEDIA_CATEGORIES)) for n in names}
         for r in db.execute("SELECT * FROM groups ORDER BY name"):
@@ -31,6 +34,14 @@ class Groups:
         allowed = {"document": ["document"], "video": ["media"]}.get(kind, ["media", "document"])
         found = [g for s in allowed for g in self.all.values() if g.section == s]
         return [g.name for g in sorted(found, key=lambda g: not g.custom)]
+
+    def choices(self, kind) -> list[str]:
+        """What the AI may choose from. With "only my folders", a section that has some offers just those and Other."""
+        names = self.names(kind)
+        if not self.own_only:
+            return names
+        own = {self.all[n].section for n in names if self.all[n].custom}
+        return [n for n in names if self.all[n].custom or n in FALLBACK.values() or self.all[n].section not in own]
 
     def is_custom(self, name) -> bool:
         return name in self.all and self.all[name].custom
@@ -60,8 +71,8 @@ def save(db, name, description, section="document") -> str:
         raw_flat = safe_name(" - ".join(parts)).casefold()
         if raw_flat in {VERIFY.casefold(), TO_REVIEW.casefold(), ".sorta"}:
             raise ValueError("That group name is reserved by Sorta")
-        flat = _flat_folder(name, "", "category").casefold()
-        clash = next((g.name for g in current.values() if _flat_folder(g.name, "", "category").casefold() == flat), None)
+        flat = _flat_folder(name).casefold()
+        clash = next((g.name for g in current.values() if _flat_folder(g.name).casefold() == flat), None)
         if clash:
             raise ValueError(f"That folder name clashes with existing group {clash}")
     db.execute("INSERT INTO groups VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET description=excluded.description",
@@ -100,7 +111,7 @@ def resort(db, only=None, progress=lambda n, total: None) -> int:
     found = 0
     for n, f in enumerate(rows, 1):
         declined = f["declined"].split("\n")
-        choices = [c for c in ([only] if only else groups.names(f["kind"])) if c not in declined and c != f["category"]]
+        choices = [c for c in ([only] if only else groups.choices(f["kind"])) if c not in declined and c != f["category"]]
         choice = None
         if choices:
             here = f["category"] if f["category"] in groups.all else None

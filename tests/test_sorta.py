@@ -1,10 +1,15 @@
 import contextlib
 import errno
+import http.server
 import io
 import json
+import os
+import socket
+import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -16,8 +21,8 @@ from unittest import mock
 from sorta import cli
 from sorta import db as store
 from sorta import extract as extractor
-from sorta import faces, finder, llm, organize, quality, safety, scan, search, server
-from sorta.analyze import analyze, choose_date, cross_check
+from sorta import faces, finder, llama, llm, organize, quality, safety, scan, search, server
+from sorta.analyze import analyze, choose_date, cross_check, original_title
 from sorta import groups as grouping
 from sorta import names
 from sorta.extract import Extracted
@@ -145,7 +150,7 @@ class OrganizeTest(Base):
         self.ingest()
         self.approve()
         self.assertEqual(organize.apply(self.db, self.lib), {"applied": 1, "errors": []})
-        dst = self.lib / "Finance - Invoices/2024_03_invoice_acme-gmbh.txt"
+        dst = self.lib / "Finance - Invoices/2024_03_ACME_web_hosting_invoice.txt"
         self.assertTrue(dst.exists() and src.exists())
         if sys.platform == "darwin":
             self.assertIn("invoice", finder.read(dst))
@@ -263,6 +268,295 @@ class OrganizeTest(Base):
         tags = store.get_tags(self.db, f["id"])
         self.assertIn(("year", "2023"), tags)
         self.assertNotIn(("year", "2024"), tags)
+
+
+class RenameOriginalsTest(Base):
+    def names(self):
+        return sorted(str(p.relative_to(self.src)) for p in self.src.rglob("*.txt"))
+
+    def rename(self):
+        plan = organize.originals_plan(self.db, self.src)
+        return organize.rename_originals(self.db, self.src, {str(i["src"]) for i in plan})
+
+    def test_every_copy_is_renamed_where_it_is_and_undo_restores_all(self):
+        self.put("a.txt")
+        self.put("sub/b.txt")
+        self.put("c.txt", INVOICE + " second")
+        self.ingest()
+        self.assertEqual(self.rename(), {"renamed": 3, "errors": []})
+        base = "2024_03_ACME_web_hosting"
+        self.assertEqual(self.names(), [f"{base}_{scan.sha256(self.src / self.names()[0])[:6]}_invoice.txt", f"{base}_invoice.txt", f"sub/{base}_invoice.txt"])
+        self.assertEqual(organize.originals_plan(self.db, self.src), [])
+        self.assertEqual(scan.scan(self.db, [self.src], self.lib)["unchanged"], 3)
+        self.assertEqual(organize.undo(self.db, self.lib)["message"], "3 old names restored")
+        self.assertEqual(self.names(), ["a.txt", "c.txt", "sub/b.txt"])
+        self.assertEqual(scan.scan(self.db, [self.src], self.lib)["unchanged"], 3)
+
+    def test_a_changed_file_keeps_its_name(self):
+        path = self.put("a.txt")
+        self.ingest()
+        path.write_text("other content")
+        result = self.rename()
+        self.assertEqual((result["renamed"], len(result["errors"]), self.names()), (0, 1, ["a.txt"]))
+
+    def test_an_interrupted_rename_is_settled(self):
+        self.put("a.txt")
+        self.ingest()
+        with mock.patch.object(organize, "_remember_path", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.rename()
+        self.db.rollback()
+        organize.recover(self.db)
+        self.assertEqual(len(organize.sources(self.db, self.only()["id"])), 1)
+        organize.undo(self.db, self.lib)
+        self.assertEqual(self.names(), ["a.txt"])
+
+
+class RunSettingsTest(Base):
+    def test_folders_can_stand_for_other_things(self):
+        self.put("a.txt")
+        self.ingest()
+        f, known = self.only(), Groups(self.db)
+        found = {}
+        for axis in organize.LAYOUTS:
+            organize.save_layout(self.db, axis)
+            found[axis] = str(organize.target_for(self.db, f, known).parent)
+        self.assertEqual(found, {"category": "Finance - Invoices", "year": "2024", "month": "2024-03", "type": "Invoice",
+                                 "person": "Finance - Invoices", "place": "Finance - Invoices"})  # nobody and no place is named in it
+
+    def test_only_own_groups_are_offered(self):
+        grouping.save(self.db, "Rental Flat", "Lease and rent")
+        store.save_setting(self.db, "own_only", True)
+        known = Groups(self.db)
+        self.assertEqual(known.choices("document"), ["Rental Flat", "Other Documents"])
+        self.assertIn("Travel", known.choices("video"))  # no own group for videos, so the built-in ones stay
+        self.assertIn("Health", known.names("document"))  # by hand every group can be chosen
+
+    def test_a_translated_title_is_replaced_by_the_one_in_the_document(self):
+        text = "UMOWA NAJMU LOKALU MIESZKALNEGO zawarta w Warszawie dnia 12.03.2024"
+        with mock.patch.object(llm, "ask", return_value={"title": "Umowa najmu lokalu mieszkalnego"}):
+            self.assertEqual(original_title("Residential lease agreement", text), "Umowa najmu lokalu mieszkalnego")
+        with mock.patch.object(llm, "ask", side_effect=AssertionError("not needed")):
+            self.assertEqual(original_title("Umowa najmu", text), "Umowa najmu")
+
+    def test_a_typed_name_is_used_and_two_equal_ones_do_not_clash(self):
+        self.put("a.txt")
+        self.put("b.txt", INVOICE + " second")
+        self.ingest()
+        for n in (1, 2):
+            organize.edit(self.db, n, {"custom_name": "Hosting"})
+        plan = organize.filing_plan(self.db, self.lib)
+        code = store.get(self.db, 2)["sha256"][:6]
+        self.assertEqual([i["target"].name for i in plan], ["Hosting.txt", f"Hosting_{code}.txt"])
+
+
+class SameNameTest(Base):
+    """Duplicates are found by content. Names only choose what to compare and point out."""
+
+    def look(self, *files):
+        for name, content in files:
+            self.put(name, content)
+        self.ingest()
+        surplus = [i["src"].relative_to(self.src).as_posix() for i in organize.triage_plan(self.db, self.src)]
+        return surplus, {i["src"].relative_to(self.src).as_posix(): i["note"] for i in organize.name_conflicts(self.db, self.src)}
+
+    def test_equal_names_with_different_content_are_no_duplicates(self):
+        surplus, conflicts = self.look(("2023/invoice.txt", "Rechnung Strom Januar Stadtwerke Musterstadt 80 EUR"), ("2024/invoice.txt", "Umowa najmu lokalu Warszawa czynsz kaucja termin"))
+        self.assertEqual(surplus, [])
+        self.assertEqual(len(conflicts), 1)
+        self.assertIn("Different content: 0% of the words", next(iter(conflicts.values())))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM files").fetchone()[0], 2)
+
+    def test_different_names_with_equal_content_are_duplicates(self):
+        surplus, conflicts = self.look(("tax.txt", INVOICE), ("holiday photo list.txt", INVOICE), ("sub/tax.txt", INVOICE))
+        self.assertEqual((surplus, conflicts), (["sub/tax.txt", "holiday photo list.txt"], {}))
+
+    def test_an_edited_copy_is_pointed_out_as_an_earlier_version_and_never_moved(self):
+        text = " ".join(f"word{n}" for n in range(40))
+        self.put("report.txt", text)
+        os.utime(self.src / "report.txt", (1, 1))
+        surplus, conflicts = self.look(("report (1).txt", text + " added"), ("annual report.txt", "Something else entirely here"))
+        self.assertEqual(surplus, [])
+        self.assertEqual(conflicts, {"report.txt": "Same name as report (1).txt, which is newer. Probably an earlier version: 98% of the words are the same"})
+        organize.triage(self.db, self.lib, self.src)
+        self.assertTrue((self.src / "report.txt").exists())
+
+    def test_files_that_want_one_name_are_marked_and_kept_apart(self):
+        self.put("a.txt")
+        self.put("b.txt", INVOICE + " second")
+        self.put("sub/a.txt", INVOICE + " third")
+        self.ingest()
+        filing = organize.filing_plan(self.db, self.lib)
+        self.assertEqual(len({i["target"] for i in filing}), 3)
+        self.assertEqual([i["clash"] for i in filing], ["Wants the same new name as a.txt and 1 more"] * 3)
+        renames = {i["src"].relative_to(self.src).as_posix(): i["clash"] for i in organize.originals_plan(self.db, self.src)}
+        self.assertEqual(renames, {"a.txt": "Wants the same new name as b.txt", "b.txt": "Wants the same new name as a.txt", "sub/a.txt": ""})
+
+
+class ProviderTest(unittest.TestCase):
+    """The words of each server, checked against an invented one."""
+
+    def setUp(self):
+        asked = self.asked = []
+
+        class Fake(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def answer(self, body):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
+
+            def do_GET(self):
+                self.answer({"/v1/models": {"data": [{"id": "small.gguf"}]}, "/props": {"modalities": {"vision": True}},
+                             "/api/tags": {"models": [{"name": "gemma4:e4b"}, {"name": "tiny:latest"}]}}[self.path])
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                asked.append((self.path, body))
+                message = {"content": '{"title": "OK"}'}
+                self.answer({"capabilities": ["completion"]} if self.path == "/api/show" else {"message": message} if self.path == "/api/chat" else {"choices": [{"message": message}]})
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.url = f"http://127.0.0.1:{srv.server_address[1]}"
+        self.addCleanup(llm.configure, None)
+        clean = mock.patch.dict(os.environ)
+        clean.start()
+        self.addCleanup(clean.stop)
+        for key in ("SORTA_PROVIDER", "SORTA_AI_URL", "SORTA_OLLAMA_URL", "SORTA_MODEL"):
+            os.environ.pop(key, None)
+        self.picture = Path(self.enterContext(tempfile.TemporaryDirectory())) / "p.jpg"
+        self.picture.write_bytes(b"jpg")
+
+    def test_llama_cpp_and_other_compatible_servers(self):
+        llm.configure(llm.checked("llama.cpp", self.url + "/v1"))
+        llm.check()  # without a chosen model the loaded one is used
+        self.assertEqual((llm.model_name(), llm.sees_pictures()), ("small.gguf", True))
+        self.assertEqual(llm.ask("sys", "what", [self.picture], {"type": "object"}), {"title": "OK"})
+        path, body = self.asked[-1]
+        self.assertEqual((body["thinking_budget_tokens"], body["chat_template_kwargs"]), (0, {"enable_thinking": False}))
+        self.assertEqual((path, body["model"], body["response_format"]["json_schema"]["schema"]), ("/v1/chat/completions", "small.gguf", {"type": "object"}))
+        self.assertEqual(body["messages"][1]["content"][1]["image_url"]["url"], "data:image/jpeg;base64,anBn")
+
+    def test_ollama_with_a_model_that_sees_nothing_gets_no_pictures(self):
+        llm.configure(llm.checked("ollama", self.url, "tiny"))
+        llm.check()
+        self.assertEqual(llm.ask("sys", "what", [self.picture], {}), {"title": "OK"})
+        path, body = self.asked[-1]
+        self.assertEqual((path, body["model"], body["messages"][1]), ("/api/chat", "tiny", {"role": "user", "content": "what"}))
+        llm.configure(llm.checked("ollama", self.url, "missing"))
+        with self.assertRaisesRegex(llm.LLMUnavailable, "ollama pull missing"):
+            llm.check()
+
+    def test_a_model_that_ignores_the_schema_is_told_it_in_words_once(self):
+        llm.configure(llm.checked("ollama", self.url, "tiny"))
+        self.addCleanup(llm._told.clear)
+        schema = {"type": "object", "properties": {"title": {"type": "string"}, "group": {"type": "string", "enum": ["A", "B"]}}}
+        systems = []
+
+        def reply(path, payload=None, timeout=0):
+            systems.append(payload["messages"][0]["content"])
+            told = "follows this schema" in systems[-1]
+            return {"message": {"content": '```json\n{"title": "x", "group": "A"}\n```' if told else '```json\n{"file_type": "invoice"}\n```'}}
+        with mock.patch.object(llm, "_call", side_effect=reply):
+            for _ in range(2):
+                self.assertEqual(llm.ask("sys", "what", [], schema), {"title": "x", "group": "A"})
+        self.assertEqual([s == "sys" for s in systems], [True, False, False])  # the second question goes straight to what works
+        with mock.patch.object(llm, "_call", return_value={"message": {"content": '{"title": "x", "group": "Z"}'}}), self.assertRaisesRegex(llm.LLMError, "unusable"):
+            llm.ask("sys", "what", [], schema)
+
+    def test_only_this_computer_and_the_environment_goes_first(self):
+        for url in ("http://example.com", "http://192.168.1.5:11434", "file:///etc/passwd", "http://127.0.0.1@evil.example", "http://localhost.evil.example"):
+            with self.assertRaisesRegex(ValueError, "on this computer"):
+                llm.checked("ollama", url)
+        self.assertEqual(llm.checked("llama.cpp"), {"provider": "llama.cpp", "url": llama.URL, "model": ""})
+        llm.configure({"provider": "llama.cpp", "model": "a"})
+        os.environ["SORTA_MODEL"] = "b"
+        self.assertEqual((llm.current()["model"], llm.fixed()), ("b", {"model": "b"}))
+
+
+    def test_llama_cpp_is_the_default_and_older_settings_still_mean_ollama(self):
+        ollama = {"provider": "ollama", "url": "http://127.0.0.1:11434", "model": "gemma4:e4b"}
+        self.assertEqual((llm.current(), llm.managed()), ({"provider": "llama.cpp", "url": llama.URL, "model": llama.MODEL}, True))
+        llm.configure({"provider": "ollama", "url": "", "model": ""})
+        self.assertEqual((llm.current(), llm.managed()), (ollama, False))
+        llm.configure({"provider": "llama.cpp", "url": self.url})  # the user's own server is only used, never started
+        self.assertEqual((llm.current()["model"], llm.managed()), ("", False))
+        llm.configure(None)
+        os.environ["SORTA_MODEL"] = "gemma4:e4b"
+        self.assertEqual(llm.current(), ollama)
+        os.environ.update(SORTA_MODEL="", SORTA_OLLAMA_URL=self.url)
+        self.assertEqual(llm.current(), ollama | {"url": self.url})
+
+
+FAKE_LLAMA = """#!{python}
+import http.server, json, pathlib, sys
+if "--cache-list" in sys.argv:
+    print("number of models in cache: 2\\n   1. a/good:Q4\\n   2. a/bad:Q4")
+    sys.exit()
+model = sys.argv[sys.argv.index("-hf") + 1]
+with open(pathlib.Path(__file__).with_name("starts"), "a") as f:
+    f.write(model + (" offline" if "--offline" in sys.argv else "") + "\\n")
+if model == "a/bad:Q4":
+    sys.exit("error: broken file")
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_GET(self):
+        self.send_response(200); self.end_headers()
+        self.wfile.write(json.dumps({{"data": [{{"id": model}}]}}).encode())
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), H).serve_forever()
+"""
+
+
+class LlamaServerTest(unittest.TestCase):
+    """Starting and stopping the server, with an invented llama-server."""
+
+    def setUp(self):
+        self.bin = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        program = self.bin / "llama-server"
+        program.write_text(FAKE_LLAMA.format(python=sys.executable))
+        program.chmod(0o755)
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        for patch in (mock.patch.dict(os.environ, PATH=str(self.bin)), mock.patch.object(llama, "PORT", port),
+                      mock.patch.object(llama, "URL", f"http://127.0.0.1:{port}")):
+            self.enterContext(patch)
+        self.addCleanup(llama.stop)
+
+    def starts(self):
+        path = self.bin / "starts"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def test_it_starts_once_without_network_and_stops(self):
+        llama.start("a/good:Q4")
+        llama.start("a/good:Q4")
+        self.assertEqual((llama.healthy(), self.starts()), (True, ["a/good:Q4 offline"]))
+        llama.stop()
+        self.assertFalse(llama.healthy())
+
+    def test_what_is_missing_or_broken_is_said_and_nothing_stays_running(self):
+        for model, message in (("a/absent:Q4", "not downloaded. Get it with: sorta ai --download"), ("--help", "not a llama.cpp model name"),
+                               ("a/bad:Q4", "could not load the model. error: broken file")):
+            with self.subTest(model), self.assertRaisesRegex(llama.NotReady, message):
+                llama.start(model)
+        self.assertEqual((llama.healthy(), self.starts()), (False, ["a/bad:Q4 offline"]))
+        (self.bin / "llama-server").unlink()
+        with self.assertRaisesRegex(llama.NotReady, "llama.cpp is not installed"):
+            llama.start("a/good:Q4")
+
+    def test_a_server_of_another_command_with_another_model_is_left_alone(self):
+        other = subprocess.Popen([self.bin / "llama-server", "-hf", "b/other", "--port", str(llama.PORT)])
+        self.addCleanup(other.wait)
+        self.addCleanup(other.terminate)
+        while not llama.healthy():
+            time.sleep(0.02)
+        with self.assertRaisesRegex(llama.NotReady, "in use by b/other"):
+            llama.start("a/good:Q4")
+        llama.stop()
+        self.assertTrue(llama.healthy())
 
 
 class SafetyTest(Base):
@@ -438,19 +732,37 @@ class NamesTest(Base):
     def stem(self, f, pattern=names.DEFAULTS["media"]):
         return names.stem(self.db, f, False, pattern)
 
-    def test_people_then_event_then_shot(self):
+    def test_photo_names_say_who_and_what_and_end_with_the_type(self):
         self.db.execute("INSERT INTO people(name,source,vector) VALUES('Anna Maria','x',x'00')")
         who = [("person", "ben"), ("person", "anna-maria"), ("event", "birthday")]
-        self.assertEqual(self.stem(self.photo(who, 2)), "2025_07_Anna-Maria_Ben")
-        self.assertEqual(self.stem(self.photo([("event", "birthday")], 2)), "2025_07_birthday")
-        self.assertEqual(self.stem(self.photo([("topic", "wedding")])), "2025_07_wedding")
-        for people, shot in ((1, "portrait"), (2, "duo"), (5, "group"), (0, "At-the-lake")):
-            self.assertEqual(self.stem(self.photo(people=people)), f"2025_07_{shot}")
-        self.assertEqual(self.stem(self.photo([("type", "group")], 1)), "2025_07_group")  # a corrected tag wins
-        self.assertEqual(self.stem(self.photo([("place", "lake-como")])), "2025_07_lake-como")
-        self.assertEqual(self.stem(self.photo(category="Art & Design", title="")), "2025_07_art-design")
-        many = self.photo([("person", x) for x in ("a1", "b1", "c1", "d1", "e1", "f1")])
-        self.assertEqual(self.stem(many), "2025_07_A1_B1_C1_D1_and_2_more")
+        self.assertEqual(self.stem(self.photo(who, 2)), "2025_07_Anna-Maria_Ben_At_the_lake_duo")
+        self.assertEqual(self.stem(self.photo([("event", "birthday")], 1, title="Portrait")), "2025_07_birthday_portrait")
+        self.assertEqual(self.stem(self.photo([("place", "lake-como")], title="")), "2025_07_lake-como_photo")
+        self.assertEqual(self.stem(self.photo([("type", "group")], 1)), "2025_07_At_the_lake_group")  # a corrected tag wins
+        self.assertEqual(self.stem(self.photo([("type", "screenshot")], title="Train tickets screenshot")), "2025_07_Train_tickets_screenshot")
+        many = self.photo([("person", x) for x in ("a1", "b1", "c1", "d1", "e1", "f1")], title="")
+        self.assertEqual(self.stem(many, "{who}_{type}"), "A1_B1_C1_D1_and_2_more_photo")
+
+    def test_a_photo_without_anything_specific_gets_its_number_or_a_code(self):
+        f = dict(self.photo(people=1, title="Portrait of a woman"), sha256="3fa2b1c4")
+        self.assertEqual(self.stem(f), "2025_07_3fa2b1_portrait")
+        self.assertEqual(self.stem(dict(f, name="IMG_4821.HEIC")), "2025_07_4821_portrait")
+        self.assertEqual(self.stem(dict(f, name="IMG_20250702_123456.jpg")), "2025_07_123456_portrait")
+        self.assertEqual(self.stem(dict(f, name="scan 2025-07-02.jpg")), "2025_07_3fa2b1_portrait")  # a date is no number
+
+    def test_document_names_keep_the_original_title(self):
+        f = dict(self.photo([("type", "contract")], title="Umowa najmu – ul. Długa 5"), kind="document", sha256="3fa2b1c4")
+        pattern = names.DEFAULTS["document"]
+        found = names.candidates(self.db, f, True, pattern)
+        self.assertEqual([next(found) for _ in range(3)], ["2025_07_Umowa_najmu_ul._Długa_5_contract", "2025_07_Umowa_najmu_ul._Długa_5_3fa2b1_contract",
+                                                           "2025_07_Umowa_najmu_ul._Długa_5_3fa2b1-2_contract"])
+        for current, follows in (("2025_07_umowa_najmu_ul._długa_5_contract", True), ("2025_07_Umowa_najmu_ul._Długa_5_3fa2b1_contract", True),
+                                 ("2025_07_Umowa_najmu_ul._Długa_5_contract_02", False)):
+            self.assertEqual(names.follows(self.db, f, True, pattern, current), follows, current)
+        long = names.stem(self.db, dict(f, title="Bardzo długi tytuł dokumentu " * 9), True, pattern)
+        self.assertTrue(long.endswith("_contract"))
+        self.assertEqual(names.stem(self.db, dict(f, title="Faktura VAT 12/04/2024 nr 2024/118"), True, pattern), "2025_07_Faktura_VAT_nr_2024_118_contract")
+        self.assertEqual(names.stem(self.db, dict(f, custom_name="Moja umowa"), True, pattern), "Moja umowa")
 
     def test_older_couple_tag_becomes_duo(self):
         f = self.photo([("type", "couple"), ("type", "photo")])
@@ -458,14 +770,14 @@ class NamesTest(Base):
         again = store.connect(self.lib / ".sorta")
         self.addCleanup(again.close)
         self.assertEqual(store.get_tags(again, f["id"]), [("type", "duo"), ("type", "photo")])
-        self.assertEqual(self.stem(f), "2025_07_duo")
+        self.assertEqual(self.stem(f), "2025_07_At_the_lake_duo")
         for query in ("type:couple", "type:duo", "duo"):
             self.assertEqual(search.search(again, query)[1], 1, query)
 
     def test_patterns(self):
         f = self.photo([("event", "party")], 1)
-        self.assertEqual(self.stem(f, "{yyyy}-{mm}-{dd}_{who}_{event}_{title}"), "2025-07-02_party_At-the-lake")
-        self.assertEqual(self.stem(f, "{yyyy}_{who}"), "2025_At-the-lake")
+        self.assertEqual(self.stem(f, "{yyyy}-{mm}-{dd}_{who}_{event}_{title}"), "2025-07-02_party_At_the_lake")
+        self.assertEqual(self.stem(f, "{yyyy}_{who}"), "2025_At_the_lake")
         for bad in ("{nope}", "plain", "{yyyy}/{mm}", "{yyyy", "{}"):
             with self.assertRaises(ValueError):
                 names.save_pattern(self.db, "media", bad)
@@ -482,14 +794,15 @@ class NamesTest(Base):
         organize.apply(self.db, self.lib)
         def listing():
             return sorted(p.name for p in self.lib.rglob("*.txt"))
-        before = ["2024_03_invoice_acme-gmbh.txt", "2024_03_invoice_acme-gmbh_02.txt", "2024_03_invoice_acme-gmbh_03.txt"]
+        codes = [r[0][:6] for r in self.db.execute("SELECT sha256 FROM files ORDER BY name")]
+        before = sorted(["2024_03_ACME_web_hosting_invoice.txt", *(f"2024_03_ACME_web_hosting_{c}_invoice.txt" for c in codes[1:])])
         self.assertEqual((listing(), organize.rename_plan(self.db)), (before, []))
-        names.save_pattern(self.db, "document", "{yyyy}_{mm}_{title}")
+        names.save_pattern(self.db, "document", "{yyyy}_{title}")
         store.update(self.db, 1, proposed="Health")
         plan = [str(i["dst"]) for i in organize.rename_plan(self.db)]
         self.assertEqual(listing(), before)
         self.assertEqual(organize.rename(self.db), {"renamed": 3, "errors": []})
-        self.assertEqual(listing(), [f"2024_03_ACME-web-hosting{n}.txt" for n in ("", "_02", "_03")])
+        self.assertEqual(listing(), sorted(["2024_ACME_web_hosting.txt", *(f"2024_ACME_web_hosting_{c}.txt" for c in codes[1:])]))
         self.assertEqual(plan, [r[0] for r in self.db.execute("SELECT library_path FROM files ORDER BY name")])
         self.assertEqual(store.get(self.db, 1)["proposed"], "Health")
         self.assertEqual(organize.undo(self.db, self.lib)["undone"], 3)
@@ -671,6 +984,24 @@ class ServerTest(Base):
                 return r.status, json.load(r)
         except urllib.error.HTTPError as e:
             return e.code, json.load(e)
+
+    def test_start_refuses_unusable_folders_and_tasks(self):
+        for body, words in (({}, "Choose a folder"), ({"folder": "Downloads"}, "whole path"), ({"folder": str(self.lib)}, "inside the Sorta library"),
+                            ({"folder": str(self.src / "a.txt")}, "no folder"), ({"folder": str(self.src), "tasks": ["delete"]}, "Choose what")):
+            code, answer = self.call("/api/start", body)
+            self.assertEqual(code, 400, body)
+            self.assertIn(words, answer["error"])
+        self.assertEqual(self.call("/api/choose-folder", {}, **{"X-Sorta-Token": "no"})[0], 403)
+
+    def test_settings_are_checked_and_remembered(self):
+        for body, words in (({"patterns": {"document": "{nope}"}, "layout": "year"}, "Unknown part"), ({"layout": "size"}, "Choose one of"), ({"clean": []}, "at least one")):
+            code, answer = self.call("/api/config", body)
+            self.assertEqual(code, 400)
+            self.assertIn(words, answer["error"])
+        self.assertEqual(organize.layout(self.db), "category")  # a mistake in one setting changes none
+        changes = {"patterns": {"document": "{title}_{type}"}, "layout": "month", "clean": ["duplicate"], "own_only": True}
+        code, config = self.call("/api/config", changes)
+        self.assertEqual((code, config["patterns"]["document"], *(config[k] for k in ("layout", "clean", "own_only"))), (200, "{title}_{type}", "month", ["duplicate"], True))
 
     def test_guards(self):
         self.assertEqual(self.call("/api/files", **{"X-Sorta-Token": "no"})[0], 403)

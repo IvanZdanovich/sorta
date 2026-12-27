@@ -1,18 +1,22 @@
 # Sorta
 
 Reviews, sorts, tags and searches your documents, photos and videos with AI that runs on your own computer.
-File contents are only sent to the local Ollama server.
+File contents are only sent to a model server on your own computer, llama.cpp by default.
 
 ## Setup
 
-Needs Python 3.11+ and [Ollama](https://ollama.com). On macOS also the Xcode command line tools:
+Needs Python 3.11+ and [llama.cpp](https://github.com/ggml-org/llama.cpp). On macOS also the Xcode command line tools:
 
 ```sh
-ollama pull gemma4:e4b
-git clone --branch v0.1.0 https://github.com/IvanZdanovich/sorta.git && cd sorta
+brew install llama.cpp                # on Linux, see the llama.cpp page
+git clone --branch v0.2.0 https://github.com/IvanZdanovich/sorta.git && cd sorta
 uv tool install .
+sorta ai --download                   # the model, Gemma 4 E4B, 5.2 GB
 sorta doctor
 ```
+
+Sorta starts the model when it is needed and stops it when Sorta ends. After ten idle minutes the model leaves the memory.
+Coming from 0.1.0 and Ollama? `sorta ai --provider ollama` keeps using it.
 
 Run the other install commands on this page in that folder too. The package called `sorta` on PyPI is a different project.
 
@@ -26,7 +30,21 @@ sorta doctor                         # shows what is missing
 
 ## Use
 
-In one go, for a folder you want sorted:
+Run `sorta review`. Under **Start**, choose a folder with photos and documents and one or more tasks for the same run:
+
+- **Sort into folders**: file copies or the originals into your library.
+- **Rename files**: give the files clear names where they are.
+- **Find duplicates and bad files**: set them aside for checking.
+- **Tag for search**: only describe and tag, so that you can search.
+
+Each task has **Settings**: how names are built, what the folders stand for (group, year, month, type, person or place), your own
+groups, and which bad files to look for. They are remembered for the next run.
+
+When the folder is read, each task has its own list of proposals. Click a file to see its picture, text and tags, change its
+name or group in the list, and untick what should stay as it is. Nothing is moved or renamed until you confirm, and
+**Undo last** reverses it. The page opens at Start when no items are waiting for review.
+
+In the terminal, in one go, for a folder you want sorted:
 
 ```sh
 sorta organize ~/Downloads           # analyze, show the plan, ask, then file copies
@@ -50,7 +68,9 @@ Without the browser: `sorta approve` (only high-confidence items, or `--all`), `
 - `apply` **copies** by default. On APFS the copies take no extra space. `apply --move` moves the originals.
 - `sorta undo` reverses the latest filing, setting aside, group move or rename, and says what it did. Repeat it to go
   further back. **Undo last** in the review page reverses only the operation you saw there, so a double click undoes one.
-- `sorta dupes` lists identical files.
+- `sorta dupes` lists identical files. Files are compared by content, so equal names never make a duplicate and different
+  names never hide one. **Find duplicates and bad files** also points out different files with the same name, such as
+  `report.pdf` and `report (1).pdf`, and says how much of their text is the same.
 
 In the review page, a search covers the selected queue and says when other items match. The address keeps the queue, search
 and order, so a reload brings them back. The page asks before it drops edits you have not saved.
@@ -84,16 +104,18 @@ Files are named by pattern when they are filed, so they sort well in Finder:
 
 | | Default pattern | Examples |
 | --- | --- | --- |
-| Photos, videos | `{yyyy}_{mm}_{who\|event\|shot\|place\|title\|group}` | `2025_07_Anna_Ben`, `2025_07_birthday`, `2025_07_portrait_02`, `2025_07_Zebra-in-dry-grass` |
-| Documents | `{yyyy}_{mm}_{type}_{org\|title}` | `2024_03_invoice_city-power` |
+| Photos, videos | `{yyyy}_{mm}_{who}_{title\|event\|place\|unique}_{shot\|type}` | `2025_07_Anna_Cake_in_the_garden_portrait`, `2025_07_4821_portrait` |
+| Documents | `{yyyy}_{mm}_{title\|org\|unique}_{type}` | `2024_03_Umowa_najmu_mieszkania_contract` |
 
-`{a|b}` uses the first part that is known. Equal names are numbered in order of time. Change the patterns and see examples
-under **File names** in the review page, or with `sorta names --media "{yyyy}_{mm}_{dd}_{event}_{who}"`.
+Titles of documents stay in the language of the document, and what a file is comes last. `{a|b}` uses the first part that is
+known. `{unique}` is the number from the old name (`4821` from `IMG_4821`), or a short code. If two names would be equal, the
+code goes in front of the type: `2024_03_Umowa_najmu_3fa2b1_contract`. Change the patterns in the settings of a task, under
+**File names**, or with `sorta names --media "{yyyy}_{mm}_{dd}_{event}_{who}_{type}"`.
 `sorta names` lists all parts.
 
 `sorta rename --dry-run` shows filed items that do not follow the pattern, for example after changing it or naming more
-faces; `sorta rename` renames them and `sorta undo` restores the old names. Originals outside the library keep their names,
-and the original name stays searchable.
+faces; `sorta rename` renames them and `sorta undo` restores the old names. Originals outside the library keep their names
+unless you choose **Rename files** under Start. The original name stays searchable.
 
 Portrait, duo and group come from counting faces: one, two, or more people. Correct a name through its tags,
 such as `type:group`, `event:wedding` or `person:anna`, then rename.
@@ -149,16 +171,16 @@ There is one level of folders. Everything else is in the file name, the tags and
 
 ```
 ~/Sorta/
-  Finance - Invoices/2024_03_invoice_city-power.pdf
-  Travel/2025_07_Anna_Ben.heic
+  Finance - Invoices/2024_03_City_Power_March_invoice.pdf
+  Travel/2025_07_Anna_Ben_At_the_lake_duo.heic
   Work/2024-02-01 Weather Station/     a folder kept whole
   _To Review/                          filed, but the AI could not tell what it is
   _To Verify/                          set aside: damaged, poor or duplicate
   .sorta/                              catalogue, search index and previews
 ```
 
-`sorta layout year` makes one folder per year instead (`2024/2024_03_invoice_city-power.pdf`), `sorta layout category`
-goes back, and `sorta layout` shows the current choice. It applies to what you file from then on; filed items stay
+`sorta layout year` makes one folder per year instead (`2024/2024_03_City_Power_March_invoice.pdf`), `sorta layout category`
+goes back, and `month`, `type`, `person` and `place` work the same way. `sorta layout` shows the current choice. It applies to what you file from then on; filed items stay
 where they are.
 
 Give an item in `_To Review` a group in its details and it moves to that folder. A photo of a receipt or letter goes to
@@ -200,7 +222,23 @@ filed files, so Finder can use them. Search covers titles, tags, summaries, syno
 3. Plain code checks the answer: names must occur in the content, dates must be plausible, and clear types
    such as invoice or receipt set the folder. Items that needed correction, or have only a file date, are never "high" confidence.
 
-Change the model with `$SORTA_MODEL`.
+
+### Choose the program and the model
+
+Under **Start**, open **AI model** and choose the program, its address and one of the models it offers. In the terminal:
+
+```sh
+sorta ai                                            # what is used, and what else is installed
+sorta ai --model Qwen/Qwen3-VL-2B-Instruct-GGUF:Q4_K_M --download    # another llama.cpp model from Hugging Face
+sorta ai --provider ollama                          # Ollama, with gemma4:e4b unless you choose another
+sorta ai --provider llama.cpp --url http://127.0.0.1:8080    # a llama-server that you start yourself
+sorta ai --provider llama.cpp --url "" --model ""   # back to the default
+```
+
+Ollama, llama.cpp, LM Studio (`lmstudio`) and other OpenAI-compatible servers (`openai`) work; only the first two have been tested.
+Only addresses on this computer can be saved. `$SORTA_PROVIDER`, `$SORTA_AI_URL` and `$SORTA_MODEL` go before the saved choice.
+Older settings with only `$SORTA_OLLAMA_URL`, or a model such as `gemma4:e4b`, still use Ollama.
+Pick a model that sees pictures. The accuracy and speed of some models are in [evals](evals/README.md).
 
 ## Limits
 
@@ -216,7 +254,7 @@ Quality checks are careful guesses: light blur and motion blur in one direction 
 
 ```sh
 PYTHONPATH=src python3 -m unittest discover -s tests
-SORTA_LIVE_EVAL=1 PYTHONPATH=src python3 -m unittest tests.test_live tests.test_evals   # Mac with Ollama, under a minute
+SORTA_LIVE_EVAL=1 PYTHONPATH=src python3 -m unittest tests.test_live tests.test_evals   # Mac with the default model, under a minute
 ```
 
 The review page is tested in a real browser, which also scans it for accessibility problems. This needs the `dev` extra:
@@ -231,6 +269,10 @@ macOS reads them, and undoes everything. Run it after changing the prompt, the m
 
 How often the model sorts correctly is measured in [evals](evals/README.md).
 What comes next is in [docs/roadmap.md](docs/roadmap.md).
+
+## Support
+
+If Sorta helps you, you can [buy me a coffee](https://buymeacoffee.com/IvanZdanovich).
 
 ## License
 

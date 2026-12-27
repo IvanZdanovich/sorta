@@ -1,4 +1,5 @@
 """Local review UI. Loopback only, guarded by a per-run token and a Host check."""
+import contextlib
 import json
 import re
 import secrets
@@ -13,7 +14,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from . import db as store
-from . import faces, groups, llm, names, organize, search
+from . import faces, folder_job, groups, llm, names, organize, search
 from .analyze import parse_date
 from .extract import ExtractError, MediaHelper
 from .taxonomy import parse_tag
@@ -22,6 +23,7 @@ UI_DIR = Path(__file__).parent / "ui"
 PAGE = UI_DIR / "index.html"
 CSS = UI_DIR / "app.css"
 JS = UI_DIR / "app.js"
+CHEVRON = UI_DIR / "chevron.svg"
 CSP = ("default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; "
        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 MAX_BODY = 1_048_576
@@ -66,9 +68,16 @@ def text(body, key, default=None) -> str:
     return value
 
 
+def text_list(body, key) -> list[str]:
+    value = body.get(key, [])
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise BadRequest(f"The value for {key} must be a list of texts")
+    return value
+
+
 def to_json(db, f, detail=False):
     out = {k: f[k] for k in ("id", "name", "kind", "status", "title", "summary", "category", "date",
-                             "date_source", "confidence", "analyzer", "error", "library_path", "issue", "issue_note", "proposed", "proposed_note")}
+                             "date_source", "confidence", "analyzer", "error", "library_path", "issue", "issue_note", "proposed", "proposed_note", "custom_name")}
     out["tags"] = [f"{a}:{b}" for a, b in store.get_tags(db, f["id"])]
     meta = json.loads(f["meta"])
     if f["kind"] == "folder":
@@ -79,6 +88,7 @@ def to_json(db, f, detail=False):
         out["excerpt"] = f["body"][:1500]
         known = groups.Groups(db)
         out["target"] = organize.location(db, f) or (str(organize.target_for(db, f, known)) if f["date"] else "")
+        out["file_name"] = "" if f["library_path"] or not out["target"] else Path(out["target"]).name if f["kind"] == "folder" else Path(out["target"]).stem
         out["categories"] = known.names(f["kind"])
         out["faces"] = faces.in_file(db, f["id"]) if f["kind"] not in ("document", "folder") and faces.ready() else None
         out["finder"] = sys.platform == "darwin"
@@ -93,6 +103,11 @@ def clean_changes(f, body, names) -> dict:
         changes["title"] = text(body, "title").strip()[:120]
         if not changes["title"]:
             raise BadRequest("Title cannot be empty")
+    if "file_name" in body:
+        typed = text(body, "file_name").strip()
+        if f["ext"] and typed.lower().endswith("." + f["ext"]):
+            typed = typed[:-len(f["ext"]) - 1]
+        changes["custom_name"] = organize.safe_name(typed) if typed else ""
     if "summary" in body:
         changes["summary"] = text(body, "summary").strip()[:1000]
     if "category" in body:
@@ -124,6 +139,9 @@ def clean_changes(f, body, names) -> dict:
 def make_server(library: Path, port=0):
     state, token, write_lock, job_lock = library / ".sorta", secrets.token_urlsafe(24), threading.Lock(), threading.Lock()
 
+    with contextlib.closing(store.connect(state)) as saved:
+        llm.configure(store.setting(saved, "ai"))
+    reading = folder_job.FolderJob(library)
     job = dict(running=False, done=0, total=0, found=0, error="")
     filing = dict(running=False, done=0, total=0)  # read by the page while its filing request runs
 
@@ -142,15 +160,28 @@ def make_server(library: Path, port=0):
             db.close()
             update_job(running=False)
 
-    def file_approved(db, move):
+    def ai_page():
+        found: dict[str, Any] = dict(models=[], error="", vision=None)
+        try:
+            found["models"] = llm.models()
+            llm.installed()
+            found |= dict(vision=llm.sees_pictures(), using=llm.model_name())
+        except llm.LLMUnavailable as e:
+            found["error"] = str(e)
+        return {**llm.current(), **found, "fixed": llm.fixed(), "providers": [dict(key=k, name=v[0]) for k, v in llm.PROVIDERS.items()]}
+
+    def file_items(work):
         def report(n, total):
             with job_lock:
                 filing.update(running=True, done=n, total=total)
         try:
-            return organize.apply(db, library, move, progress=report)
+            return work(report)
         finally:
             with job_lock:
                 filing.update(running=False)
+
+    def start_page(db):
+        return {"job": reading.snapshot(db), "config": folder_job.config(db), "places": folder_job.places(), "chooser": folder_job.can_choose()}
 
     def group_page(db):
         used = {r[0]: r[1] for r in db.execute("SELECT category, count(*) FROM files GROUP BY category")}
@@ -243,6 +274,8 @@ def make_server(library: Path, port=0):
                     raise BadRequest("Expected a JSON object") from e
                 if not isinstance(body, dict):
                     raise BadRequest("Expected a JSON object")
+                if url.path == "/api/choose-folder":  # waits for the user, so without the lock
+                    return self.reply({"folder": folder_job.choose()})
                 with write_lock:
                     return self.post(db, url.path, body)
             except PayloadTooLarge as e:
@@ -273,6 +306,15 @@ def make_server(library: Path, port=0):
                 return self.reply(CSS.read_bytes(), ctype="text/css; charset=utf-8")
             if path == "/app.js":
                 return self.reply(JS.read_bytes(), ctype="text/javascript; charset=utf-8")
+            if path == "/chevron.svg":
+                return self.reply(CHEVRON.read_bytes(), ctype="image/svg+xml")
+            if path == "/api/start":
+                return self.reply(start_page(db))
+            if path == "/api/ai":
+                return self.reply(ai_page())
+            if path == "/api/proposals":
+                folder = folder_job.source_folder(args.get("folder", ""), library)
+                return self.reply(folder_job.proposals(db, library, folder, args.get("task", "")))
             if path == "/api/files":
                 offset = whole_number(args.get("offset", 0))
                 limit = whole_number(args.get("limit", PAGE_SIZE))
@@ -320,7 +362,32 @@ def make_server(library: Path, port=0):
                 db.commit()
                 return self.reply({"approved": n})
             if path == "/api/apply":
-                return self.reply(file_approved(db, body.get("move") is True))
+                return self.reply(file_items(lambda report: organize.apply(db, library, body.get("move") is True, progress=report)))
+            if path == "/api/start":
+                reading.start(folder_job.source_folder(text(body, "folder", ""), library), text_list(body, "tasks"), body.get("again") is True)
+                return self.reply(start_page(db))
+            if path == "/api/start/stop":
+                reading.stop()
+                return self.reply(start_page(db))
+            if path == "/api/ai":
+                if reading.snapshot(db)["running"]:
+                    raise BadRequest("Sorta is reading a folder. Change the model when it is done, or stop it first")
+                choice = llm.checked(text(body, "provider"), text(body, "url", ""), text(body, "model", ""))
+                store.save_setting(db, "ai", choice)
+                llm.configure(choice)
+                return self.reply(ai_page())
+            if path == "/api/config":
+                folder_job.save_config(db, body)
+                return self.reply(folder_job.config(db))
+            if path == "/api/proposals/sort":
+                folder, ids, move = folder_job.source_folder(text(body, "folder", ""), library), set(id_list(body)), body.get("move") is True
+                return self.reply(file_items(lambda report: folder_job.file_chosen(db, library, folder, ids, move, report)))
+            if path == "/api/proposals/rename":
+                folder = folder_job.source_folder(text(body, "folder", ""), library)
+                return self.reply(organize.rename_originals(db, folder, set(text_list(body, "paths"))))
+            if path == "/api/proposals/clean":
+                folder = folder_job.source_folder(text(body, "folder", ""), library)
+                return self.reply(organize.triage(db, library, folder, set(text_list(body, "paths"))))
             if path == "/api/undo":
                 return self.reply(organize.undo(db, library, text(body, "batch")))
             if path == "/api/triage":
