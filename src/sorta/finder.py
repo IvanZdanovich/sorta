@@ -4,11 +4,12 @@ import errno
 import os
 import plistlib
 import sys
+from typing import Any
 
 KEY = b"com.apple.metadata:_kMDItemUserTags"
 _libc = ctypes.CDLL(None, use_errno=True) if sys.platform == "darwin" else None
 if _libc:
-    _tail = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int]
+    _tail: list[Any] = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int]
     _libc.getxattr.argtypes = _libc.setxattr.argtypes = _tail
     _libc.getxattr.restype = ctypes.c_ssize_t
 

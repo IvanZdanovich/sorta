@@ -66,7 +66,8 @@ class LiveMacTest(unittest.TestCase):
             for file_id, tags in zip(filed, shown, strict=True):  # as macOS itself reads them
                 self.assertEqual(sorted(json.loads(tags)), sorted(name for _, name in store.get_tags(db, file_id)))
 
-            self.assertEqual(organize.undo(db, lib), {"undone": 7, "errors": []})
+            undone = organize.undo(db, lib)
+            self.assertEqual((undone["undone"], undone["errors"]), (7, []))
             self.assertEqual({p: scan.sha256(p) for p in src.iterdir()}, before)
 
 

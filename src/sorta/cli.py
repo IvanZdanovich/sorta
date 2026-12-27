@@ -7,6 +7,7 @@ import sys
 import webbrowser
 from pathlib import Path
 
+from . import __version__
 from . import db as store
 from . import faces, groups, llm, names, organize, scan, search
 from .analyze import analyze
@@ -37,9 +38,9 @@ def _scan(db, library, paths, auto_folders=True, as_folders=False):
         print(f"{c['cloud_only']} skipped because they are only in iCloud (download them in Finder first)")
 
 
-def _analyze(db, state, use_llm, limit=None):
+def _analyze(db, state, use_llm, limit=None, following="Next: sorta review"):
     c = analyze(db, state, use_llm, limit, _progress)
-    print(f"{c['analyzed']} analyzed, {c['failed']} failed. Next: sorta review")
+    print(f"{c['analyzed']} analyzed, {c['failed']} failed" + (f". {following}" if following else ""))
     flagged = db.execute("SELECT count(*) FROM files WHERE issue<>'' AND status='analyzed'").fetchone()[0]
     if flagged:
         print(f"{flagged} look damaged, poor or near-identical. See them with: sorta triage --dry-run")
@@ -47,6 +48,10 @@ def _analyze(db, state, use_llm, limit=None):
 
 def _report(result, key):
     print(f"{result[key]} {key}")
+    return _errors(result)
+
+
+def _errors(result) -> int:
     for name, error in result["errors"]:
         print(f"  {name}: {error}", file=sys.stderr)
     return 1 if result["errors"] else 0
@@ -70,7 +75,7 @@ def _confirmed(question: str) -> bool:
 def _organize(db, library: Path, state: Path, args):
     """Scan, analyze, show the plan and file it after one confirmation. Only touches items from the given folders."""
     _scan(db, library, args.paths, auto_folders=not args.no_auto_folders, as_folders=args.folders)
-    _analyze(db, state, not args.no_llm)
+    _analyze(db, state, not args.no_llm, following="")
     inside, known = _under(db, args.paths), groups.Groups(db)
     waiting = [f for f in db.execute("SELECT * FROM files WHERE status IN ('analyzed','approved') ORDER BY date, name, id")
                if f["id"] in inside]
@@ -99,6 +104,13 @@ def _organize(db, library: Path, state: Path, args):
 
 
 def _faces(db, library, state, args):
+    if args.action == "forget":  # first, so that face data can go even when the face package is gone
+        if args.everyone:
+            faces.forget_all(db, state)
+        elif not args.what or not faces.forget(db, args.what):
+            raise ValueError("Give the exact name shown by: sorta faces list (or use --everyone)")
+        print("Forgotten")
+        return
     if args.action == "setup":
         faces.setup()
     if not faces.ready():
@@ -116,12 +128,6 @@ def _faces(db, library, state, args):
         elif args.action == "list":
             for p in faces.overview(db)["people"]:
                 print(f"{p['name']}: {p['examples']} examples, {p['counter']} counter-examples, found on {p['faces']} faces")
-        elif args.action == "forget":
-            if args.everyone:
-                faces.forget_all(db, state)
-            elif not args.what or not faces.forget(db, args.what):
-                raise ValueError("Give the exact name shown by: sorta faces list (or use --everyone)")
-            print("Forgotten")
     finally:
         helper.close()
 
@@ -143,8 +149,16 @@ def _doctor():
     return 0 if ok else 1
 
 
+def _count(raw: str) -> int:
+    number = int(raw)
+    if number < 1:
+        raise ValueError
+    return number
+
+
 def parser():
     p = argparse.ArgumentParser(prog="sorta", description="Sort, tag and search your files with local AI.")
+    p.add_argument("--version", action="version", version=f"sorta {__version__}")
     p.add_argument("--library", type=Path, default=Path(os.environ.get("SORTA_LIBRARY", "~/Sorta")),
                    help="library folder (default: $SORTA_LIBRARY or ~/Sorta)")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -193,8 +207,8 @@ def parser():
     c.add_argument("--documents", metavar="PATTERN", help="for documents; empty restores the default")
     c = add("rename", "Rename filed items to follow the patterns")
     c.add_argument("--dry-run", action="store_true")
-    c = add("layout", "Show or set the 1-level flat folder axis (category or year)")
-    c.add_argument("axis", nargs="?", choices=organize.LAYOUTS, help="top-level folder parameter")
+    c = add("layout", "Show or set the folders of the library: one per group (category) or one per year")
+    c.add_argument("axis", nargs="?", choices=organize.LAYOUTS, help="category: one folder per group; year: one folder per year")
     add("undo", "Reverse the latest apply, triage, resort or rename")
     c = add("faces", "Recognize family members, locally (optional)")
     c.add_argument("action", choices=["setup", "scan", "learn", "list", "forget"])
@@ -202,6 +216,7 @@ def parser():
     c.add_argument("--everyone", action="store_true", help="forget all people and faces")
     c = sub.add_parser("search", help="Search the catalogue", description=search.__doc__,
                        formatter_class=argparse.RawDescriptionHelpFormatter)
+    c.add_argument("--limit", type=_count, default=50, help="how many to show (default: 50)")
     c.add_argument("query", nargs="*")
     add("tags", "List tags with counts")
     add("dupes", "List files that exist more than once")
@@ -226,11 +241,21 @@ def _subcommand_index(argv: list[str]) -> int | None:
     return None
 
 
+def _limit_first(words: list[str]) -> tuple[list[str], list[str]]:
+    """Take `--limit N` out of the words to search for, wherever it stands."""
+    for i, word in enumerate(words):
+        if word == "--limit" or word.startswith("--limit="):
+            end = i + (2 if word == "--limit" else 1)
+            return words[i:end], words[:i] + words[end:]
+    return [], words
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     at = _subcommand_index(argv)
     if at is not None and argv[at] == "search" and argv[at + 1:] not in (["-h"], ["--help"]):
-        argv.insert(at + 1, "--")  # so that exclusions such as -type:invoice are not read as options
+        options, words = _limit_first(argv[at + 1:])
+        argv[at + 1:] = [*options, "--", *words]  # so that exclusions such as -type:invoice are not read as options
     args = parser().parse_args(argv)
     try:
         return run(args) or 0
@@ -279,8 +304,11 @@ def _dispatch(db, library: Path, state: Path, args):
     elif args.cmd == "apply":
         if args.dry_run:
             known = groups.Groups(db)
-            for f in db.execute("SELECT * FROM files WHERE status='approved' ORDER BY id"):
+            ready = db.execute("SELECT * FROM files WHERE status='approved' ORDER BY id").fetchall()
+            for f in ready:
                 print(f"{f['name']}  ->  {organize.target_for(db, f, known)}")
+            if not ready:
+                print("Nothing to file. Approve items first: sorta review")
         else:
             return _report(organize.apply(db, library, args.move), "applied")
     elif args.cmd == "triage":
@@ -341,20 +369,27 @@ def _dispatch(db, library: Path, state: Path, args):
         else:
             print(organize.layout(db))
     elif args.cmd == "undo":
-        return _report(organize.undo(db, library), "undone")
+        result = organize.undo(db, library)
+        print(result["message"])
+        return _errors(result)
     elif args.cmd == "search":
-        rows, total = search.search(db, " ".join(args.query))
+        rows, total = search.search(db, " ".join(args.query), args.limit)
         for f in rows:
             where = organize.location(db, f) or next((r["path"] for r in db.execute(
                 "SELECT path FROM paths WHERE file_id=? ORDER BY path", (f["id"],))), "")
             print(f"{f['date']}  {f['title'] or f['name']}  [{f['category']}]\n    {where}\n    "
                   + " ".join(f"{a}:{b}" for a, b in store.get_tags(db, f["id"])))
-        print(f"{total} found")
+        print(f"Showing {len(rows)} of {total}. See more with: --limit {total}" if len(rows) < total else f"{total} found")
     elif args.cmd == "tags":
-        for facet, items in search.facets(db, 1000).items():
-            if items:
-                print(f"{facet}: " + ", ".join(f"{name} ({n})" for name, n in items))
+        used = {facet: items for facet, items in search.facets(db, 1000).items() if items}
+        for facet, items in used.items():
+            print(f"{facet}: " + ", ".join(f"{name} ({n})" for name, n in items))
+        if not used:
+            print("No tags yet. Start with: sorta import <folder>")
     elif args.cmd == "dupes":
-        for r in db.execute("SELECT file_id FROM paths GROUP BY file_id HAVING count(*)>1").fetchall():
+        repeated = db.execute("SELECT file_id FROM paths GROUP BY file_id HAVING count(*)>1").fetchall()
+        if not repeated:
+            print("No duplicates found")
+        for r in repeated:
             print("\n".join(p["path"] for p in db.execute(
                 "SELECT path FROM paths WHERE file_id=? ORDER BY path", (r["file_id"],))) + "\n")

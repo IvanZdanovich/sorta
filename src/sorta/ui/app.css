@@ -3,9 +3,13 @@
 *{box-sizing:border-box}
 body{margin:0;height:100vh;display:grid;grid-template:auto 1fr/210px 1fr 400px;background:var(--bg);color:var(--text);font:14px/1.45 system-ui}
 header{grid-column:1/-1;display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--panel)}
-header b{font-size:17px;margin-right:4px}
-#nav-toggle{display:none}
+header h1{font-size:17px;margin:0 4px 0 0}
+#nav-toggle,#back{display:none}
 input,select,textarea,button{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:6px 10px;max-width:100%}
+/* own arrow, drawn with gradients because the CSP allows no data: images; native ones indent the text differently */
+select{appearance:none;cursor:pointer;text-overflow:ellipsis;padding-right:30px;background-repeat:no-repeat;background-size:5px 5px;
+background-position:right 15px center,right 10px center;background-image:linear-gradient(45deg,transparent 50%,var(--dim) 50%),linear-gradient(135deg,var(--dim) 50%,transparent 50%)}
+select:hover:not(:disabled){border-color:var(--accent)}select:disabled{opacity:.45;cursor:default}
 button{cursor:pointer}button:hover:not(:disabled){border-color:var(--accent)}button:disabled{opacity:.45;cursor:default}
 button.main{background:var(--accent);color:var(--on);border-color:var(--accent)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:1px}
@@ -31,6 +35,8 @@ label{display:block;margin-top:10px;color:var(--dim);font-size:12px}label>*{disp
 pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;max-height:200px;overflow:auto;background:var(--bg);padding:8px;border-radius:6px}
 #msg{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:8px 14px;border-radius:6px;max-width:90vw;display:flex;align-items:center;gap:10px;z-index:10}
 #msg:empty{display:none}
+::-webkit-datetime-edit,::-webkit-datetime-edit-fields-wrapper{padding-block:0}::-webkit-calendar-picker-indicator{padding-block:0}
+#tip{position:fixed;inset:auto;margin:0;border:0;max-width:min(280px,calc(100vw - 16px));padding:6px 10px;border-radius:6px;background:var(--text);color:var(--bg);font-size:12px;overflow-wrap:anywhere}
 #msg button{padding:2px 8px;background:var(--panel);color:var(--text)}
 .faces{display:flex;flex-wrap:wrap;gap:10px}.faces img{width:84px;height:84px;object-fit:cover;border-radius:6px;display:block}
 .face{padding:2px}.face[aria-pressed=false]{opacity:.3}.ask{width:110px}.ask img{width:110px;height:110px}.ask .row{margin-top:4px}
@@ -44,8 +50,12 @@ dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);bo
   #nav-toggle{display:inline-block}
   nav{display:none;border-right:0;border-bottom:1px solid var(--line);overflow:visible}
   nav.open{display:block}
-  main,aside{overflow:visible}
-  aside{border-left:0;border-top:1px solid var(--line)}
+  main{overflow:visible}
+  /* details cover the list, which keeps its place underneath */
+  aside{display:none;border-left:0}
+  .reading{overflow:hidden}
+  .reading aside{display:block;position:fixed;inset:0;z-index:5;overscroll-behavior:contain}
+  #back{display:inline-block;margin-bottom:10px}
   header{padding:8px 10px;gap:6px}
   #q{flex:1 1 100%}
 }

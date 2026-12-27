@@ -9,23 +9,23 @@
 </head>
 <body>
 <header>
-  <b>Sorta</b>
-  <button id="nav-toggle" type="button" aria-expanded="false" aria-controls="nav">Filters</button>
-  <input id="q" type="search" placeholder="Search: beach  org:acme  year:2024  kind:photo  -topic:work" aria-label="Search">
-  <select id="order" aria-label="Order">
+  <h1>Sorta</h1>
+  <button id="nav-toggle" type="button" aria-expanded="false" aria-controls="nav" data-hint="Show or hide the queues and tags">Filters</button>
+  <input id="q" type="search" placeholder="Search: beach  org:acme  year:2024  kind:photo  -topic:work" aria-label="Search" data-hint="Searches the selected queue. Choose Everything to search all items. Shortcut: /">
+  <select id="order" aria-label="Order" data-hint="Order of the items below">
     <option value="relevance">Best match</option>
     <option value="newest">Newest</option>
     <option value="oldest">Oldest</option>
     <option value="name">Name</option>
   </select>
-  <button id="confident" type="button">Approve confident</button>
-  <select id="apply-mode" aria-label="Filing mode">
+  <button id="confident" type="button" data-hint="Approve every unflagged item the AI is highly confident about. No files move yet">Approve confident</button>
+  <select id="apply-mode" aria-label="Filing mode" data-hint="Copy leaves the originals where they are. Move takes them out of their current folder">
     <option value="copy">Copy to library</option>
     <option value="move">Move to library</option>
   </select>
-  <button id="apply" type="button" class="main">File approved</button>
-  <button id="triage" type="button">Set aside…</button>
-  <button id="undo" type="button">Undo last</button>
+  <button id="apply" type="button" class="main" data-hint="Copy or move all approved items into the library, as chosen on the left. You can undo this">File approved</button>
+  <button id="triage" type="button" data-hint="List damaged, poor and duplicate files, then choose whether to move them to a folder for checking">Set aside…</button>
+  <button id="undo" type="button" data-hint="Reverse the latest filing, set-aside, group move or rename. Items taken out of the library return to To review">Undo last</button>
 </header>
 <nav id="nav" aria-label="Queues and filters"></nav>
 <main>
@@ -37,8 +37,9 @@
   <section id="people" hidden></section>
   <p><button id="more" type="button" hidden>Show more</button></p>
 </main>
-<aside id="detail"><p class="dim">Select an item to review it.</p></aside>
+<aside id="detail" aria-label="Item details"><p class="dim">Select an item to review it.</p></aside>
 <dialog id="plan"></dialog>
 <div id="msg" role="status"></div>
+<div id="tip" role="tooltip" popover="manual"></div>
 </body>
 </html>

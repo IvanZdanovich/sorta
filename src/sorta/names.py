@@ -58,7 +58,7 @@ def _people(db, names) -> str:
 def stem(db, f, is_document: bool, pattern: str) -> str:
     """The name without number and extension. Parts with nothing to say are left out."""
     from .organize import safe_name
-    tags = {}
+    tags: dict[str, list[str]] = {}
     for facet, name in store.get_tags(db, f["id"]):
         tags.setdefault(facet, []).append(name)
     types, topics = tags.get("type", []), tags.get("topic", [])

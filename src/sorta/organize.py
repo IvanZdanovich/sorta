@@ -5,7 +5,9 @@ import os
 import re
 import unicodedata
 import uuid
+from collections import Counter
 from pathlib import Path
+from typing import Any
 
 from . import db as store
 from . import finder, names, safety
@@ -20,16 +22,16 @@ ISSUE_FOLDERS = {"damaged": "Damaged", "low-quality": "Low Quality", "similar": 
 
 
 def layout(db) -> str:
-    """Return the configured 1-level flat folder axis ('category' or 'year')."""
+    """Whether the library has one folder per group ('category') or per year ('year')."""
     row = db.execute("SELECT value FROM settings WHERE key='folder_layout'").fetchone()
     return row["value"] if row and row["value"] in LAYOUTS else DEFAULT_LAYOUT
 
 
 def save_layout(db, axis: str) -> str:
-    """Persist the 1-level flat folder axis ('category' or 'year')."""
+    """Remember the choice of folders: 'category' for one per group, or 'year'."""
     axis = str(axis).strip().lower()
     if axis not in LAYOUTS:
-        raise ValueError(f"Layout must be one of: {', '.join(LAYOUTS)}")
+        raise ValueError(f"Choose one of: {', '.join(LAYOUTS)}")
     db.execute("INSERT OR REPLACE INTO settings VALUES('folder_layout',?)", (axis,))
     db.commit()
     return axis
@@ -178,15 +180,17 @@ def recover(db):
     db.commit()
 
 
-def apply(db, library: Path, move=False, ids=None) -> dict:
+def apply(db, library: Path, move=False, ids=None, progress=lambda n, total: None) -> dict:
     """File approved items: all of them, or only those in `ids`."""
     recover(db)
     batch = uuid.uuid4().hex
-    result, groups = dict(applied=0, errors=[]), Groups(db)
-    for f in db.execute("SELECT * FROM files WHERE status='approved' ORDER BY "
-                        "date, json_extract(meta,'$.captured'), name, id").fetchall():  # so numbers follow time
-        if ids is not None and f["id"] not in ids:
-            continue
+    result: dict[str, Any] = dict(applied=0, errors=[])
+    groups = Groups(db)
+    rows = [f for f in db.execute("SELECT * FROM files WHERE status='approved' ORDER BY "
+                                  "date, json_extract(meta,'$.captured'), name, id")  # so numbers follow time
+            if ids is None or f["id"] in ids]
+    for n, f in enumerate(rows):
+        progress(n, len(rows))
         try:
             src = next(iter(sources(db, f["id"])), None)
             if src is None:
@@ -214,6 +218,7 @@ def apply(db, library: Path, move=False, ids=None) -> dict:
             store.update(db, f["id"], error=str(e))
             db.commit()
             result["errors"].append((f["name"], str(e)))
+    progress(len(rows), len(rows))
     return result
 
 
@@ -228,7 +233,8 @@ def _set_group(db, file_id, name, library_path):
 def regroup(db, library: Path, choices: dict[int, str]) -> dict:
     """Put items into another group. Filed ones move to the new folder; undo reverses that."""
     recover(db)
-    batch, groups, result = uuid.uuid4().hex, Groups(db), dict(moved=0, errors=[])
+    batch, groups = uuid.uuid4().hex, Groups(db)
+    result: dict[str, Any] = dict(moved=0, errors=[])
     for file_id, name in choices.items():
         f = store.get(db, file_id)
         try:
@@ -288,7 +294,8 @@ def rename_plan(db) -> list[dict]:
 def rename(db, ids=None) -> dict:
     """Give filed items their pattern names, in place. Undo restores the old names."""
     recover(db)
-    batch, result = uuid.uuid4().hex, dict(renamed=0, errors=[])
+    batch = uuid.uuid4().hex
+    result: dict[str, Any] = dict(renamed=0, errors=[])
     for item in rename_plan(db):
         if ids is not None and item["id"] not in ids:
             continue
@@ -342,7 +349,8 @@ def triage_plan(db) -> list[dict]:
 def triage(db, library: Path) -> dict:
     """Move flagged files to the checking folder. Sorta itself never deletes them."""
     recover(db)
-    batch, result = uuid.uuid4().hex, dict(moved=0, errors=[])
+    batch = uuid.uuid4().hex
+    result: dict[str, Any] = dict(moved=0, errors=[])
     for item in triage_plan(db):
         f, src, keep = item["file"], item["src"], item["keep"]
         try:
@@ -383,7 +391,11 @@ def write_list(db, library: Path):
             out.writerow([r["dst"], r["src"], r["issue_note"] if r["action"] == "issue" else "Identical copy exists"])
 
 
-def _reverse(db, library: Path, op):
+def _reverse(db, library: Path, op) -> str:
+    """Undo one journal entry. Returns what that was, as a key of UNDONE."""
+    kind = {"issue": "move", "duplicate": "move"}.get(op["action"], op["action"])
+    if op["action"] == "regroup" and len(set(json.loads(op["note"]).values())) == 1:
+        kind = "rename"  # same group before and after, so only the name changed
     src, dst = Path(op["src"]), Path(op["dst"])
     f = store.get(db, op["file_id"])
     is_folder = _is_folder(f)
@@ -393,6 +405,7 @@ def _reverse(db, library: Path, op):
         if not _exists_item(src, is_folder):
             db.commit()
             raise OSError(f"No longer there, probably removed by hand: {dst}")
+        kind = "gone"
     elif op["action"] == "copy":
         if _digest_item(dst, is_folder) != f["sha256"]:
             raise OSError(f"Left in the library because it was edited: {dst}")
@@ -424,6 +437,7 @@ def _reverse(db, library: Path, op):
         store.update(db, f["id"], status="analyzed")
     db.commit()
     _tidy(dst.parent, library)
+    return kind
 
 
 def split_folder(db, file_id: int, library: Path) -> dict:
@@ -447,25 +461,48 @@ def split_folder(db, file_id: int, library: Path) -> dict:
     return scanner.scan(db, [src], library, auto_folders=False, as_folders=False)
 
 
+UNDONE = {  # what undo did: for one item, for several
+    "rename": ("{} old name restored", "{} old names restored"),
+    "regroup": ("{} moved back to the previous group",) * 2,
+    "copy": (f"{{}} taken out of the library. The copies are in {VERIFY}/Undone Copies",) * 2,
+    "move": ("{} moved back",) * 2,
+    "gone": ("{} was no longer in the library", "{} were no longer in the library"),
+}
+
+
 def _reverse_all(db, library, ops) -> dict:
-    result = dict(undone=0, errors=[])
+    result: dict[str, Any] = dict(undone=0, errors=[])
+    kinds: Counter[str] = Counter()
     for op in ops:
         try:
-            _reverse(db, library, op)
+            kinds[_reverse(db, library, op)] += 1
             result["undone"] += 1
         except OSError as e:
             db.rollback()
             result["errors"].append((Path(op["dst"]).name, str(e)))
     write_list(db, library)
+    done = [words[kinds[kind] > 1].format(kinds[kind]) for kind, words in UNDONE.items() if kinds[kind]]
+    result["message"] = ". ".join(done) or ("Nothing was undone" if ops else "Nothing to undo")
     return result
 
 
-def undo(db, library: Path) -> dict:
-    """Reverse the latest batch of filing, setting aside, regrouping or renaming."""
-    recover(db)
+def latest_batch(db) -> str | None:
+    """The operation that undo would reverse."""
     last = db.execute("SELECT batch FROM ops WHERE undone=0 ORDER BY id DESC LIMIT 1").fetchone()
+    return last["batch"] if last else None
+
+
+def undo(db, library: Path, expected: str | None = None) -> dict:
+    """Reverse the latest batch of filing, setting aside, regrouping or renaming.
+
+    With `expected`, only if that batch is still the latest one, so that asking twice never undoes two.
+    """
+    recover(db)
+    batch = latest_batch(db)
+    if expected is not None and batch != expected:
+        raise ValueError("Nothing was undone, because this is no longer the latest operation. Check the list, then choose Undo last again")
     return _reverse_all(db, library, db.execute(
-        "SELECT * FROM ops WHERE batch=? AND undone=0 ORDER BY id DESC", (last["batch"],)).fetchall() if last else [])
+        "SELECT * FROM ops WHERE batch=? AND undone=0 ORDER BY id DESC", (batch,)).fetchall())
 
 
 def set_aside_list(db) -> list[dict]:
