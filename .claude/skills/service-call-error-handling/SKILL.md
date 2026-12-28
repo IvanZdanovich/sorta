@@ -10,61 +10,87 @@ When entries conflict or none applies, choose failing fast to the caller over re
 
 # Reasoning Principles
 
-SET_TIMEOUTS_FROM_LATENCY — Set connect and request timeouts on every remote call from the downstream's latency at the percentile you accept as false timeouts, such as p99.9.
-AWS's guidance picks a false-timeout rate such as 0.1% and uses the matching percentile, with padding for slow clients. If you call without a timeout, a worker is held until the remote end gives up. The cost is measuring the downstream's latency.
+CONNECT_AND_REQUEST_TIMEOUT_FROM_DOWNSTREAM_P99_9 — Pick a false-timeout rate, such as 0.1% for p99.9, and use that latency percentile, padded for slow clients.
+Wrong: call without a timeout. A worker is held until the remote end gives up.
+Check: every outbound call sets an explicit timeout.
 
-RETRY_ONLY_SAFE_OPERATIONS — Retry reads and idempotent writes only, and treat a timed-out create as possibly done.
-A timeout means the side effect may already have happened. AWS lists read-only APIs as safe and creation APIs as needing idempotency first. If you retry a payment without protection, you can charge twice. The cost is classifying each call.
+RETRY_ONLY_READS_AND_IDEMPOTENT_WRITES — Treat a timed-out create as possibly done, because its side effect may already have happened.
+Wrong: retry a payment without protection. You can charge twice.
+Check: no non-idempotent write is retried without an idempotency key.
 
-RETRY_AT_ONE_LAYER — Retry at one layer of the call stack only, the one directly above the failing dependency.
-Google's SRE book retries only at the layer immediately above the one that rejected. If you retry at every layer, load multiplies: AWS shows three retries at each of five layers multiplying database load 243 times. The cost is deciding which layer owns retries.
+RETRY_ONLY_DIRECTLY_ABOVE_FAILING_DEPENDENCY — One layer of the call stack owns the retries.
+Wrong: retry at every layer. Load multiplies: AWS shows three retries at each of five layers multiplying database load 243 times.
+Check: a retried call is not also retried by its caller or by a client library underneath.
 
-CAP_RETRIES_WITH_BUDGET — Cap retries per client with a budget, such as retries at most 10% of requests, or a token bucket.
-The SRE book shows a 10% budget limiting overload traffic to about 1.1 times normal instead of nearly 3 times. If you rely only on a per-request limit of three attempts, load still triples during an outage. The cost is tracking the retry ratio.
+RETRY_BUDGET_10_PERCENT_PER_CLIENT — Use a budget or a token bucket.
+Wrong: rely only on a per-request limit of three attempts. Load still triples during an outage.
+Check: the client measures its retry ratio and stops at the limit.
+Why: the SRE book shows a 10% budget limiting overload traffic to about 1.1 times normal instead of nearly 3 times.
 
-SEND_IDEMPOTENCY_KEYS — Send a unique idempotency key with every create that may be retried, and store the first result on the server to return for repeats.
-Stripe saves the first response's status and body per key and returns it to retries, rejects reuse with different parameters, and prunes keys after 24 hours. Generate a V4 UUID per logical operation, not per attempt, and keep personal data out of it. The cost is a key store on the server.
+IDEMPOTENCY_KEY_PER_OPERATION_FIRST_RESULT_STORED — Generate a V4 UUID per logical operation, not per attempt, and keep personal data out of it.
+Wrong: make a new key for each attempt. The server sees two operations and creates two records.
+Check: the same create sent twice makes one record and returns one result.
+Why: Stripe saves the first response's status and body per key, rejects reuse with different parameters, and prunes keys after 24 hours.
 
-CONFIGURE_RETRIES_EXPLICITLY — Configure every retry decorator with an exception filter, a stop condition, and a wait strategy, or use stamina, whose defaults are bounded.
-stamina 26.1 requires the exception type and stops after 10 attempts or 45 seconds with jittered backoff. If you write a bare `@retry`, tenacity 9.2 retries forever, with no delay, on any exception, so one failure becomes a busy loop. The cost is a few arguments.
+RETRY_DECORATOR_HAS_EXCEPTION_STOP_AND_WAIT — Or use stamina, whose defaults are bounded.
+Wrong: write a bare `@retry`. Tenacity 9.2 retries forever, with no delay, on any exception, so one failure becomes a busy loop.
+Check: no retry decorator is used without an exception filter and a stop condition.
+Why: stamina 26.1 requires the exception type and stops after 10 attempts or 45 seconds with jittered backoff.
 
-RETURN_DO_NOT_RETRY_ERRORS — Return an explicit "overloaded, do not retry" error upward when the dependency is saturated or the retry budget is spent.
-Google's SRE book uses such an error to stop each layer above from adding its own retries. Callers then fail fast instead of piling on. The cost is a distinct error type in the API.
+OVERLOADED_DO_NOT_RETRY_ERROR_RETURNED_UPWARD — Return it when the dependency is saturated or the retry budget is spent, so callers fail fast.
+Wrong: return a plain failure. Each layer above adds its own retries to the overload.
+Check: callers do not retry this error type.
 
-DEAD_LETTER_INVALID_PAYLOADS — Dead-letter a job whose payload fails its run-time parse: write it to a dead-letter table and return without throwing.
-If you throw on a parse error, it is retried: graphile-worker 0.18 retries 25 times by default, about 95 hours of backoff. Its `permanentlyFailJobs` skips the running job. If a task is only typed, it can act on bad data: one sent an e-mail reading "Invalid Date" for an old payload. The cost is a dead-letter table to watch.
+INVALID_JOB_PAYLOAD_TO_DEAD_LETTER_TABLE_NO_THROW — Parse the payload at run time, write a bad one to the table, and return.
+Wrong: throw on a parse error, or trust the type alone. The job is retried for days, or acts on bad data.
+Check: a test enqueues an old-shape payload and finds one dead-letter row, no side effect, and no retry scheduled.
+Why: graphile-worker 0.18 retries 25 times by default, about 95 hours of backoff, and its `permanentlyFailJobs` skips the running job. A task that was only typed sent an e-mail reading "Invalid Date" for an old payload.
 
-WRAP_CALLS_IN_TOTAL_DEADLINE — Wrap each remote call in a total deadline, such as `asyncio.timeout()` or `AbortSignal.timeout()`, beside the client's own timeout.
-Client timeouts in httpx and requests limit each read, not the whole request. If you rely on them, a server sending one byte per second keeps a call alive. With `timeout=2`, it lasted 8 seconds in httpx 0.28 and requests 2.34; `asyncio.timeout(2)` ended it at 2.0 seconds. The cost is one wrapper per call site.
+TOTAL_DEADLINE_BY_ASYNCIO_TIMEOUT_OR_ABORTSIGNAL — Use `asyncio.timeout()` or `AbortSignal.timeout()` beside the client's own timeout, which limits each read only.
+Wrong: rely on the client's timeout. A server sending one byte per second keeps a call alive.
+Check: Run a call against a server that sends one byte per second and confirm it fails at the deadline.
+Why: with `timeout=2`, such a call lasted 8 seconds in httpx 0.28 and requests 2.34; `asyncio.timeout(2)` ended it at 2.0 seconds.
 
-RERAISE_CANCELLATION — Reraise `asyncio.CancelledError` from every handler that catches it, and catch `Exception` rather than `BaseException` or a bare `except`.
-Timeouts and task groups work by cancelling the task. If you swallow the cancel, the deadline vanishes without a trace: in the probe, the coroutine returned "finished" and `asyncio.timeout(1)` raised nothing. Shutdown then hangs on the same tasks. Following this costs nothing.
+CANCELLEDERROR_RERAISED_CATCH_EXCEPTION_NOT_BASEEXCEPTION — Timeouts and task groups work by cancelling the task, so reraise `asyncio.CancelledError`, and never use a bare `except`.
+Wrong: swallow the cancel. The deadline vanishes without a trace: in the probe, the coroutine returned "finished" and `asyncio.timeout(1)` raised nothing. Shutdown then hangs on the same tasks.
+Check: no `except BaseException`, bare `except`, or `except CancelledError` block ends without re-raising.
 
-ABORT_SIBLINGS_ON_FAILURE — Abort sibling calls when one fails, with a shared `AbortController` in Node or a `TaskGroup` in Python.
-`asyncio.TaskGroup` cancels the rest on the first error. If you use `Promise.all` alone, the others keep running: in a Node 26 probe, two side effects completed after the handled rejection. Retrying the whole batch then repeats work that already happened. The cost is passing a signal into each call.
+SIBLING_CALLS_ABORTED_WHEN_ONE_FAILS — Use a `TaskGroup` in Python, or a shared `AbortController` in Node.
+Wrong: use `Promise.all` alone. The others keep running: in a Node 26 probe, two side effects completed after the handled rejection. Retrying the whole batch then repeats work that already happened.
+Check: after one failure, no sibling finishes its side effect.
+Why: `asyncio.TaskGroup` cancels the rest on the first error.
 
-PASS_ABORT_SIGNAL_TO_FETCH — Pass `signal: AbortSignal.timeout(ms)` to every Node `fetch`, which otherwise waits up to 300 seconds.
-Node's `fetch` runs on undici, whose `headersTimeout` and `bodyTimeout` default to 300 seconds. If you pass no signal, one hung upstream holds a request handler and its memory for five minutes. Following this costs one option per call.
+SIGNAL_ON_EVERY_NODE_FETCH_DEFAULT_WAITS_300S — Pass `signal: AbortSignal.timeout(ms)`; undici's `headersTimeout` and `bodyTimeout` default to 300 seconds.
+Wrong: pass no signal. One hung upstream holds a request handler and its memory for five minutes.
+Check: every `fetch` has a signal.
 
-PROPAGATE_REMAINING_DEADLINE — Propagate the remaining time budget to downstream calls, and skip calls that cannot finish in it.
-gRPC propagates deadlines for this reason; over HTTP, pass a header with the deadline and subtract elapsed time. If each service sets its own 30-second timeout, work continues after the caller gave up at 5 seconds. The cost is reading and passing the deadline at each hop.
+REMAINING_DEADLINE_PASSED_DOWNSTREAM — gRPC does it for you; over HTTP, pass a header and subtract elapsed time.
+Wrong: each service sets its own 30-second timeout. Work continues after the caller gave up at 5 seconds.
+Check: a call that cannot finish in the remaining time is skipped.
 
-HONOR_RETRY_AFTER — Honor the `Retry-After` header on 429 and 503 responses, using it in place of the computed backoff when longer.
-A server that names its recovery time knows its load better than the client's jitter formula. Cap the wait at the caller's deadline. If you ignore the header, you retry into the overload and can get rate-limited for longer. The cost is parsing two header formats, seconds and HTTP date.
+RETRY_AFTER_HEADER_REPLACES_SHORTER_BACKOFF — Read `Retry-After` on 429 and 503, as seconds or an HTTP date, and cap it at the caller's deadline.
+Wrong: ignore the header. You retry into the overload and can get rate-limited for longer.
+Check: a test covers both header formats.
 
-SHED_LOAD_WITH_BOUNDED_QUEUES — Shed load with bounded queues and an early 503 with `Retry-After` when they fill.
-Rejecting at the door keeps accepted requests fast. If you leave a queue unbounded, overload becomes minutes of latency for every request, and clients time out on work the server still finishes. The cost is choosing a queue limit from measured capacity.
+BOUNDED_QUEUE_RETURNS_503_WITH_RETRY_AFTER_WHEN_FULL — Set the limit from measured capacity, and send `Retry-After`.
+Wrong: leave a queue unbounded. Overload becomes minutes of latency for every request, and clients time out on work the server still finishes.
+Check: every queue has a limit.
 
-DRAIN_BEFORE_SHUTDOWN — Drain on `SIGTERM`: fail the readiness check, keep serving for a few seconds, then close the server and exit.
-Kubernetes sends `SIGTERM` while load balancers still route to the pod, so use a `preStop` sleep or a handler delay. Node as PID 1 in a container has no default `SIGTERM` handler, so add one or use `--init`. If you exit at once, in-flight requests drop as 502s. The cost is slower rollouts.
+SIGTERM_FAILS_READINESS_KEEPS_SERVING_THEN_CLOSES — Kubernetes sends `SIGTERM` while load balancers still route to the pod, so add a `preStop` sleep or a delay.
+Wrong: exit at once. In-flight requests drop as 502s.
+Check: a deploy under load gives no 502.
+Why: Node as PID 1 in a container has no default `SIGTERM` handler, so add one or use `--init`.
 
-OPEN_CIRCUIT_ON_FAILURE_RATE — Open a circuit breaker on the failure rate over a sliding window, with a half-open state that lets a few test calls through.
-Resilience4j defaults to a 50% failure rate over a 100-call window; while open, return a fallback or the error from `RETURN_DO_NOT_RETRY_ERRORS`. If you count consecutive failures, the breaker flaps under partial outages. If you omit half-open, it never recovers on its own. The cost is tuning thresholds per dependency.
+CIRCUIT_BREAKER_ON_FAILURE_RATE_WINDOW_WITH_HALF_OPEN — While open, return a fallback or the error from `OVERLOADED_DO_NOT_RETRY_ERROR_RETURNED_UPWARD`; half-open lets a few test calls through.
+Wrong: count consecutive failures. The breaker flaps under partial outages. If you omit half-open, it never recovers on its own.
+Check: a test sees the breaker open, half-open, and close.
+Why: Resilience4j defaults to a 50% failure rate over a 100-call window.
 
 # Output Shape
 
-WRAP_CALL_LIKE_EXAMPLE — Wrap an outbound call with a timeout, a bounded retry on transient errors only, and an idempotency key, as below.
-The key is made once per operation, so every attempt carries the same one. The cost is passing the key through.
+STAMINA_HTTPX_CALL_TIMEOUT_RETRY_KEY — The key is made once per operation, so every attempt carries the same one, as below.
+Wrong: catch `httpx.HTTPError` and retry. That also repeats a 400, which never gets better.
+Check: each outbound call has a timeout, a bounded retry, and a key where it writes.
 
 ```python
 import uuid
@@ -85,11 +111,5 @@ charge = post_charge(client, payload, key=str(uuid.uuid4()))
 
 # Validation
 
-SET_TIMEOUTS_FROM_LATENCY_CHECK — Confirm every outbound call sets an explicit timeout.
-RETRY_ONLY_SAFE_OPERATIONS_CHECK — Confirm no non-idempotent write is retried without an idempotency key.
-CONFIGURE_RETRIES_EXPLICITLY_CHECK — Confirm no retry decorator is used without an exception filter and a stop condition.
-DEAD_LETTER_INVALID_PAYLOADS_CHECK — Confirm a test enqueues an old-shape payload and finds one dead-letter row, no side effect, and no retry scheduled.
-RETRY_AT_ONE_LAYER_CHECK — Confirm a retried call is not also retried by its caller or by a client library underneath.
-WRAP_CALLS_IN_TOTAL_DEADLINE_CHECK — Run a call against a server that sends one byte per second and confirm it fails at the deadline.
-RERAISE_CANCELLATION_CHECK — Confirm no `except BaseException`, bare `except`, or `except CancelledError` block ends without re-raising.
+POINT_CHECKS_PASS_CHECK — Confirm the `Check:` line passes for each point used.
 RUN_BASICS_SCRIPT_CHECK — Run `python3 -I references/check_basics.py <changed paths>`, and fix each rule it reports or write the reason beside `basics-ok`.

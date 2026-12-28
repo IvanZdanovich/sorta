@@ -2,152 +2,170 @@
   "schema": 1,
   "units": {
     "skills/simple-code-design": {
-      "version": "2.0.3",
-      "ref": "skills/simple-code-design@2.0.3",
+      "version": "3.0.0",
+      "ref": "skills/simple-code-design@3.0.0",
       "dest": ".claude/skills/simple-code-design",
       "files": {
-        "SKILL.md": "9fffd89072f13270e845c881ab811df364e92622cf44f1b35a270a7a25a5bac7"
+        "SKILL.md": "8c9d960309531f3d59c8e6fdd0a6abb654f60a57858b53a25c29511a7fc6cb06",
+        "references/reasons-to-add-a-cache-queue-service-or-flag.md": "1000eff264440aaee9a119483bb14a225e4b20c30d4ed35982c18a8b9ce7bbc0",
+        "references/review-steps-and-labels-for-deletable-code.md": "db563a0488dfe71a78eebced4619c95dd3f4a952b5d0d1cd15b0bda5608861b0",
+        "references/when-to-extract-inline-or-merge-abstractions.md": "64ea9d0a2f7be7a6a66659ef3fc4e82b7e13cf3d207faf8b299bf911a13b1c4e"
       }
     },
     "skills/modular-project-structure": {
-      "version": "1.3.0",
-      "ref": "skills/modular-project-structure@1.3.0",
+      "version": "2.0.0",
+      "ref": "skills/modular-project-structure@2.0.0",
       "dest": ".claude/skills/modular-project-structure",
       "files": {
-        "SKILL.md": "4f7b89053314f4c2817b9daec6b11674451dd9db8da4b09915ac3fac20f0cf7c"
+        "SKILL.md": "20cb219961feef9c60b6a188237ac8ae9ca8c6b88bb7eb1ef4cb17c7fb722aa5"
       }
     },
     "skills/risk-based-test-planning": {
-      "version": "3.0.0",
-      "ref": "skills/risk-based-test-planning@3.0.0",
+      "version": "4.0.0",
+      "ref": "skills/risk-based-test-planning@4.0.0",
       "dest": ".claude/skills/risk-based-test-planning",
       "files": {
-        "SKILL.md": "dd49a727e9ca4909d26880c4b4634f5e063363432848291d3c7965cc69ccb2a8"
+        "SKILL.md": "159ebdceaefac8d0d7428b3ab8addd2327dafb527329f2ff734b8d6f68d6f4a3"
       }
     },
     "skills/documentation-writing": {
-      "version": "3.1.0",
-      "ref": "skills/documentation-writing@3.1.0",
+      "version": "4.0.0",
+      "ref": "skills/documentation-writing@4.0.0",
       "dest": ".claude/skills/documentation-writing",
       "files": {
-        "SKILL.md": "a037456849ec10e028d924177da71508f54154382f05a8a4d3f7a5f80899ef6f",
+        "SKILL.md": "143cfb58bed2ffbf79427b52477500d0aaa16e6fbf425f123037be69bb9b99bc",
+        "references/agent-instruction-file-content-and-200-line-limit.md": "8be75987144bb128b57a70394ca78822c3216a2471670b64a86d160eec1a6529",
         "references/basics.json": "30af65570d7f81c105dbefc036c22a189966dadfdbe13f4c36400478b98f53b2",
         "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe",
-        "references/check_docs.py": "0b597aa48b90400e5fa82028d0e66f10e04d8d06c2954b0e0b732d1cc25e1f42"
+        "references/check_docs.py": "0b597aa48b90400e5fa82028d0e66f10e04d8d06c2954b0e0b732d1cc25e1f42",
+        "references/code-comments-docstrings-and-decision-records.md": "bbe38ad76807061f69ac624f73f4fe515863bf3e04a41eb73178170bf6fd83c3",
+        "references/markdownlint-link-check-and-docs-build-gates.md": "192cc660aeabc450332535f7e3f4189070120f42f927c3f52f929c56f0ce23e3",
+        "references/sentence-length-term-choice-and-runnable-examples.md": "d3e7bf5eb81a75338381ffbe8b6df895036be8cf9461ede5d7fc8edd3c922f74"
       }
     },
     "skills/llm-evaluation-suite-writing": {
-      "version": "2.0.1",
-      "ref": "skills/llm-evaluation-suite-writing@2.0.1",
+      "version": "3.0.0",
+      "ref": "skills/llm-evaluation-suite-writing@3.0.0",
       "dest": ".claude/skills/llm-evaluation-suite-writing",
       "files": {
-        "SKILL.md": "a3ad8f71296d2421334f54656b929286d5c30e37e1ccaf05d5e2fd8c188acc54"
+        "SKILL.md": "55a773423ce5bc5a6175e8ebaf9134375558e72b28b8181bfbbc9157a0223600"
       }
     },
     "skills/http-api-design": {
-      "version": "3.0.0",
-      "ref": "skills/http-api-design@3.0.0",
+      "version": "4.0.0",
+      "ref": "skills/http-api-design@4.0.0",
       "dest": ".claude/skills/http-api-design",
       "files": {
-        "SKILL.md": "f14976f2e9b9854bd55a4a8190478af19f63ddf93afe77e867b6294a81562539",
+        "SKILL.md": "d42529c59cfd9e3d5ce1c9261bdd1958cb45fa420e45f673012ed61ba3462821",
         "references/basics.json": "b7b3086efc246d9aabdfa5da5b9a3914f331860d05e88665296bb2a162b60777",
         "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe"
       }
     },
     "skills/service-call-error-handling": {
-      "version": "3.0.1",
-      "ref": "skills/service-call-error-handling@3.0.1",
+      "version": "4.0.0",
+      "ref": "skills/service-call-error-handling@4.0.0",
       "dest": ".claude/skills/service-call-error-handling",
       "files": {
-        "SKILL.md": "da18e81db6c8001644037dd80990c92847088a584154934524d6d298d11f98a8",
+        "SKILL.md": "3242c6eb90b0499af4cd8fdf7e4f9ff00255e4b94a685f1aa6b245f1295dd16b",
         "references/basics.json": "d02b4a02f7a1488e54c6c35f518c8ca7cad8411194b4e06932fc3d073b879c23",
         "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe"
       }
     },
     "skills/web-security-development": {
-      "version": "3.0.0",
-      "ref": "skills/web-security-development@3.0.0",
+      "version": "4.0.0",
+      "ref": "skills/web-security-development@4.0.0",
       "dest": ".claude/skills/web-security-development",
       "files": {
-        "SKILL.md": "c9b024b3e41b8f92ae9c4e336a1b360bc0f97246d16d261b2bc0c67c3d9b11f6",
+        "SKILL.md": "f88bfa8d67f303e1b03b657fefb2656d21c85f3adf9204d9157ea6013262e86f",
         "references/basics.json": "221af63819e4486d2de59df8c7ac19b95fcbc546ff88fe6ea526554ffef5826f",
-        "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe"
+        "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe",
+        "references/content-security-policy-headers-and-csrf-tests.md": "6854bf83d2a4bcb7f3a4e36bf8b01841711df27d3696528ef5ef477aaec3acf8",
+        "references/file-upload-size-name-and-image-metadata-tests.md": "52306fd61fb1c92098ac453b010ee48ecdec58adaefe5d0e5aef0eb032edc2d6",
+        "references/token-rejection-pkce-cookie-and-login-limit-tests.md": "895586724985f71301f05423ac4098ca612508cb137f59b7fcd4fd1b8f8199bb",
+        "references/zap-schemathesis-and-security-review-limits.md": "6c997c3bc40f9877e0167c128d25488a3e76dd1c634816c6c9d584454e8150c6"
       }
     },
     "skills/threat-modeling": {
-      "version": "2.0.0",
-      "ref": "skills/threat-modeling@2.0.0",
+      "version": "3.0.0",
+      "ref": "skills/threat-modeling@3.0.0",
       "dest": ".claude/skills/threat-modeling",
       "files": {
-        "SKILL.md": "c72dd90407bd3b64af9f4585a1016d186d367fa48a4132d49895c7c2dd174f7b",
+        "SKILL.md": "cf2be1128ef36ac07019645f8519bad177ed66d7c4e5b8653cb3a78d51fcc018",
         "references/basics.json": "3f0bdc6d0c84302819f00ba890815f7c21e702ed1f5befb05f057a8dbd3932c1",
-        "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe"
+        "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe",
+        "references/deep-link-webview-vendor-and-ci-threats.md": "52cde1a947ebb6167f1d028f15dc695ef32c1e92b208de413252a31bd801efe5",
+        "references/llm-tool-prompt-injection-and-agent-threats.md": "54d945c4cdcd4ca6fe763d4685c68be7529b63bc8c945e7abe06302d80dc4cf3",
+        "references/stride-session-order-ranking-and-model-storage.md": "d4e18d60f8d421eb233bebc1eac786e02c4896bcb24df84605ddd524e766fb21",
+        "references/tenant-cache-ssrf-and-webhook-threats.md": "961451dcb8f070bab1bf76c0396ede09e2710439d95675cd2115ac8230b68fe0"
       }
     },
     "skills/screen-usability-review": {
-      "version": "2.0.1",
-      "ref": "skills/screen-usability-review@2.0.1",
+      "version": "3.0.0",
+      "ref": "skills/screen-usability-review@3.0.0",
       "dest": ".claude/skills/screen-usability-review",
       "files": {
-        "SKILL.md": "953bdc67151694f69b88ca958df6a7946f9bc22348a1cb21ece30f7701f71cfe"
+        "SKILL.md": "35244db58b181ce0ee73328d5efd93644aebb11f6a665393fd3f370d2ff8e6d8"
       }
     },
     "skills/form-ux-design": {
-      "version": "2.0.0",
-      "ref": "skills/form-ux-design@2.0.0",
+      "version": "3.0.0",
+      "ref": "skills/form-ux-design@3.0.0",
       "dest": ".claude/skills/form-ux-design",
       "files": {
-        "SKILL.md": "625eb5ec2c7603207ea8a71a12a9269afbc9589016b23c2176e77b729f6889f3",
+        "SKILL.md": "228913c09d8d57530f499b6f7677ebdceeb924ae4e2580b9b8edc3b991f11ab7",
         "references/basics.json": "4bab4188da16bbc10b6ced5dabb2fabd4258b05e46da4ac7ff8af4e41bf55cff",
         "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe"
       }
     },
     "skills/ux-writing": {
-      "version": "1.2.2",
-      "ref": "skills/ux-writing@1.2.2",
+      "version": "2.0.0",
+      "ref": "skills/ux-writing@2.0.0",
       "dest": ".claude/skills/ux-writing",
       "files": {
-        "SKILL.md": "a1ebe624cdc5d341664694836fef4c9003aff0ff93443281a32004bb09388585",
+        "SKILL.md": "b371e7eb4e16d7ae02f054e84d1773494f06ee4d3e96d0438ee9ba51c18c5dbd",
         "references/basics.json": "3a8ed67890fe9eda1dfbbfa8f16d83d0f69948263a62d972bae728605536abf8",
         "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe"
       }
     },
     "skills/responsive-layout-development": {
-      "version": "2.0.0",
-      "ref": "skills/responsive-layout-development@2.0.0",
+      "version": "3.0.0",
+      "ref": "skills/responsive-layout-development@3.0.0",
       "dest": ".claude/skills/responsive-layout-development",
       "files": {
-        "SKILL.md": "881cc83a1e725b6ffe1803e7dd86b68c307c20899cb2a791a47187ccbdae89bc",
+        "SKILL.md": "8318c6063e338985be421e34031c4f09b4bd533edffa0fe6d8bdb4e7fb154b06",
         "references/basics.json": "7fbada09508cde70ac226c36383b8d0058aee26622597bf6e7ee4867af0ba42e",
         "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe"
       }
     },
     "skills/web-accessibility-spec": {
-      "version": "2.0.0",
-      "ref": "skills/web-accessibility-spec@2.0.0",
+      "version": "3.0.0",
+      "ref": "skills/web-accessibility-spec@3.0.0",
       "dest": ".claude/skills/web-accessibility-spec",
       "files": {
-        "SKILL.md": "6e8c935b6752cadd30788329b5ebe2f18126552566cbc9fbb4caa7e12bb53541",
+        "SKILL.md": "2bbb52ab4db9d346a84c70979f70e89ecdb93db728da98f17b202b7e74fcbb1c",
         "references/basics.json": "a6fdc6236e2ed04ad4957a1bba3b1ddbc5ce32f2f04a18d30f9e5bb6bab45311",
         "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe",
-        "references/review-checklist.md": "604f16720076b2940c44f87257a6f50555e28737df8c335b9e5b7c9881d9e9b8"
+        "references/component-accessibility-review-checklist.md": "e62593e6ed664b11e82847615584cc7551d430d5065623f03f160befbefbcaa3"
       }
     },
     "skills/web-ux-testing": {
-      "version": "2.0.0",
-      "ref": "skills/web-ux-testing@2.0.0",
+      "version": "3.0.0",
+      "ref": "skills/web-ux-testing@3.0.0",
       "dest": ".claude/skills/web-ux-testing",
       "files": {
-        "SKILL.md": "5b8f158d4a1fcd24c30e2757e49297e022bf1748e38c2e8a5dbc4b7f6a61186c",
-        "references/probe-classes.md": "6b9b37d3b6caa1bd73033d20251409d3f193b8b786b43f17706bee545b2b475b"
+        "SKILL.md": "40a1bdb94837875097eec36dbe34c095b31f9164b2800fac21ce37a832055fd1",
+        "references/interface-state-and-user-flow-probe-classes.md": "a2b4200bf7ca6a21d33e1f97dd0f1d8ef7428b52cf4edbd93d3f0f6e29dfe6e3"
       }
     },
     "skills/software-supply-chain-security": {
-      "version": "1.1.1",
-      "ref": "skills/software-supply-chain-security@1.1.1",
+      "version": "2.0.0",
+      "ref": "skills/software-supply-chain-security@2.0.0",
       "dest": ".claude/skills/software-supply-chain-security",
       "files": {
-        "SKILL.md": "fffd0344d0795c02a17a47d2d09af215d4392a50e921a033aa81227c130fd51c"
+        "SKILL.md": "2ab157abf5f621713b1b1fcfc02718d62fc5d5b4b4444471fbe85aa06a6cf333",
+        "references/ci-frozen-install-osv-scan-and-advisory-order.md": "81e5d18572905d92ce6c22e049818ba8dea74187de7efe9f2f26f8db5488d44e",
+        "references/gitleaks-history-baseline-and-fake-test-keys.md": "20190105a41e7f876c4c811dc541995b686f28535e2401ddc9fb7f2c14804cf0",
+        "references/npm-pnpm-uv-release-age-and-install-script-settings.md": "72bc67606cb2f4ecd8747b4c1faaad76944515027a676163314029022465772c"
       }
     },
     "rules/python-tests": {
@@ -159,54 +177,71 @@
       }
     },
     "skills/python-data-oriented-programming": {
-      "version": "4.1.0",
-      "ref": "skills/python-data-oriented-programming@4.1.0",
+      "version": "5.0.0",
+      "ref": "skills/python-data-oriented-programming@5.0.0",
       "dest": ".claude/skills/python-data-oriented-programming",
       "files": {
-        "SKILL.md": "21542f046925f4004fbfa9597fe376cf6c1d386cf08b8fc294d63fe11d14d832",
+        "SKILL.md": "ab5552bda7a5107d9afff233b3d91956a6a3a6287288d3916935df9c61e8d62e",
         "references/basics.json": "36ee35f778f48d46c5eba0d6fa40ff2171019fb39a5a337f8403eba13a041166",
-        "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe"
+        "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe",
+        "references/numpy-dtype-memory-sharing-and-float-tolerance-tests.md": "902c722f5eab1c55d482dc49d37efa07b8b6841f910a1ae3cf22e1f762266b35",
+        "references/polars-duckdb-numba-and-categorical-columns.md": "f2a082c2a1d7a2b767253c44e91fc0dd5680798abbe75e5cc8d23c31e0a4b915"
       }
     },
     "skills/python-functional-programming": {
-      "version": "5.0.0",
-      "ref": "skills/python-functional-programming@5.0.0",
+      "version": "6.0.0",
+      "ref": "skills/python-functional-programming@6.0.0",
       "dest": ".claude/skills/python-functional-programming",
       "files": {
-        "SKILL.md": "e7ac38413c386ba70bf46422601e4703e3cf5c40d4f66e5d03459b68db104d90",
+        "SKILL.md": "8e8b954ab49d3462469e28308474520c48a603cf3fca668b18c6cb1a3cbdc55e",
         "references/basics.json": "d17bd76a57e8d39cd4aa768126f91f425ca64cc383b706b5f4631864b6f89bf1",
-        "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe"
+        "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe",
+        "references/hypothesis-properties-pyright-strict-and-ruff-rules.md": "8a6cbd35c8d5a8c63fc6586481f84d8276e5546fa34b983d2eadb7566c6799af",
+        "references/time-ordered-stream-groups-and-deeply-nested-input.md": "2b85c2ff7ad226f9f96d27b1db226a9d071e642e3f13b2bc5f867fe9d537e92c"
       }
     },
     "skills/python-performance-optimization": {
-      "version": "2.0.0",
-      "ref": "skills/python-performance-optimization@2.0.0",
+      "version": "3.0.0",
+      "ref": "skills/python-performance-optimization@3.0.0",
       "dest": ".claude/skills/python-performance-optimization",
       "files": {
-        "SKILL.md": "a017344ddf66abc18a879b23e7e0e5914df6934cf0a11d36843cc8ad878dad21",
+        "SKILL.md": "32cd8e6c0f85b85aeeaf4032bb976a8cd74762281fb4b6f37fed0fe23dda80c4",
+        "references/asyncio-threads-processes-and-pool-size.md": "046b896cbeab0cad24c5db0f2f37176f80a9e80b9b3d2d99ee38f547ae0b9fd0",
         "references/basics.json": "775efcf9382321a67a44648d1e308702dca694d4b6fb46f9373bbec9a4c5ff8c",
-        "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe"
+        "references/benchmark-spread-environment-and-fixed-rate-load-tests.md": "11ac0b77eeb2fd09a053d2a9274ba3bfe2261ed3ba944a0e076a1edc99b1fd78",
+        "references/bulk-copy-and-related-row-query-counts.md": "836328d98ab78a40c282588469431c8657f5ca7a80e1648dd002a1869011f28e",
+        "references/cache-size-limit-expiry-and-lru-cache-pitfalls.md": "5690cfa0887b2c82722b606eb5510655f4cda1422d7d5eeba38d438937cd66ba",
+        "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe",
+        "references/compiled-loops-and-lazy-cli-imports.md": "25d70c0d3baef57d37c0e9285c20455e3f61204937c70571ceeb7113eb691ccd"
       }
     },
     "skills/python-static-analysis-setup": {
-      "version": "2.0.2",
-      "ref": "skills/python-static-analysis-setup@2.0.2",
+      "version": "3.0.0",
+      "ref": "skills/python-static-analysis-setup@3.0.0",
       "dest": ".claude/skills/python-static-analysis-setup",
       "files": {
-        "SKILL.md": "d8028c61fcdb8755104355730fcd839c6b48db3c596997eb1682d57251d1e548",
-        "references/baseline.md": "f47ee49dddf41dbda472afef1447002a8bc017400d709c63bc96f4ad00037f4b",
+        "SKILL.md": "1f45d8dbb8c6c59bc12d1dd3ed53ae35d5560a8e0b18daef6f8fc940fb6fbdd2",
         "references/check_async_blocking.py": "ce0f423c8b4384be4551e59dbb498b8c8ebd7aa78a54268ede312af03adf47d4",
-        "references/semgrep-rules.yaml": "50516d20240051769f828a2d9209ce914fe7f928da36ba77bd39040aeba3d96a"
+        "references/import-linter-tach-deptry-and-vulture.md": "f519e682d2cb6464caa77baee6913306c9837de204923f23c7e42c5e1de5e1c2",
+        "references/lint-rule-adoption-pre-commit-and-ci-order.md": "4f719541e2f3e4e4697eaa8969bdea9af8d39f06eb25cc8a6cdcf6ced3fd97f0",
+        "references/mypy-pyright-pyrefly-and-ty-choice.md": "c8657dddf6e2191593dd1af3a2a7cd8d4d774e89caa1657e87e21a8baa9cc349",
+        "references/new-service-pyproject-ruff-and-type-checker-config.md": "2a986013dc044861050df203db8152d4bf2be9dbdb474f77388962ffa074c908",
+        "references/ruff-rule-families-replacing-bandit-and-flake8-async.md": "d7caf1d64697805c389fdcbf7b6c676f180e23d349a4bc0db0d17df35f32a34d",
+        "references/semgrep-rules.yaml": "50516d20240051769f828a2d9209ce914fe7f928da36ba77bd39040aeba3d96a",
+        "references/semgrep-taint-rules-and-codeql-choice.md": "c289509754d9f704fbb3ab21a5c652b1815d95ba0e12e0463f53426c94aad4f6"
       }
     },
     "skills/python-test-driven-development": {
-      "version": "1.2.2",
-      "ref": "skills/python-test-driven-development@1.2.2",
+      "version": "2.0.0",
+      "ref": "skills/python-test-driven-development@2.0.0",
       "dest": ".claude/skills/python-test-driven-development",
       "files": {
-        "SKILL.md": "440b534ea3c82c61c22e145ea215b2c9355bb3503dd814d4831b077720108948",
+        "SKILL.md": "9dee5f4cf7e68065604e25b9ae6f4ffd841317f1d79df6c61f3f91265b41a464",
         "references/check_red.py": "c6f18e7aa08150cfc1dc6054061eda3f07c64b92ef9f3e964194ce928eaa1a43",
-        "references/check_test_doubles.py": "9fb6cf1aedbd1e754a50d764de3dc1a33a10d5ee752620af4eb89b10179a5dfc"
+        "references/check_test_doubles.py": "9fb6cf1aedbd1e754a50d764de3dc1a33a10d5ee752620af4eb89b10179a5dfc",
+        "references/fakes-mocks-clocks-and-test-database.md": "d378c00a2feedd2af726a1029719fe17f0352be4465af502d15ed3de8e964431",
+        "references/hypothesis-properties-and-pinned-examples.md": "1406b687f7a4e46be3445ecc7f740d8bed51b45ca7f869d2b672f395f25e10c1",
+        "references/pytest-strict-config-xdist-coverage-and-mutants.md": "be0d42b79e86c4586268aeb7707eff92f20232cef2157ccaee5d13ecc88e1eaf"
       }
     },
     "hooks/git-squash-guard": {
@@ -227,11 +262,11 @@
       }
     },
     "skills/pull-request-writing": {
-      "version": "3.0.3",
-      "ref": "skills/pull-request-writing@3.0.3",
+      "version": "4.0.0",
+      "ref": "skills/pull-request-writing@4.0.0",
       "dest": ".claude/skills/pull-request-writing",
       "files": {
-        "SKILL.md": "921808daf854d066b42adbd6bfa06987103347a7808741ae04bca1e5a9f5b997"
+        "SKILL.md": "68aea0a373a4e0d4801d9c18a4bd4156ee1bd75fe8d9939f0c4b2cc0250c0c2f"
       }
     },
     "templates/git-rules-check": {
@@ -251,21 +286,21 @@
       }
     },
     "skills/end-to-end-testing": {
-      "version": "4.0.0",
-      "ref": "skills/end-to-end-testing@4.0.0",
+      "version": "5.0.0",
+      "ref": "skills/end-to-end-testing@5.0.0",
       "dest": ".claude/skills/end-to-end-testing",
       "files": {
-        "SKILL.md": "e5918e86c9b71799853a8f9de83d185e8a7ccf6ae9ae19b2ce1de182586b9082",
+        "SKILL.md": "d5539043883e1e90195e15c4146697275bf966378b01b381481b1d947d3f27e5",
         "references/basics.json": "0940a9f9f6885e349e61945a088630dde7267b88966fddd6518e7e6cbaea0800",
         "references/check_basics.py": "a17eb88c20654c6c3462a77082d22fe5ad370ffa4815a0fdddce12b4c3d87cfe"
       }
     },
     "skills/visual-regression-testing": {
-      "version": "1.2.2",
-      "ref": "skills/visual-regression-testing@1.2.2",
+      "version": "2.0.0",
+      "ref": "skills/visual-regression-testing@2.0.0",
       "dest": ".claude/skills/visual-regression-testing",
       "files": {
-        "SKILL.md": "989f09558c5a234040bf096aa0dd36234d3eeb237348e307cdba4c40858f3707"
+        "SKILL.md": "f977a225427475430e9ccb8abf89a96232a1cf999b2153b718edad03890c42af"
       }
     },
     "agents/guidance-researcher": {
@@ -277,51 +312,60 @@
       }
     },
     "rules/guidance-files": {
-      "version": "4.1.0",
-      "ref": "rules/guidance-files@4.1.0",
+      "version": "5.0.0",
+      "ref": "rules/guidance-files@5.0.0",
       "dest": ".claude/rules",
       "files": {
-        "guidance-files.md": "03d1720b90fce09fed490f756b49aecc1569c5cbda389f55bdf151b18162c349"
+        "guidance-files.md": "beebf11c3b115b7a86da426ad9f82febb6c27b520c2496bfe29e9a5fb5cc0541"
       }
     },
     "skills/ai-core-missing-skill-installation": {
-      "version": "2.0.1",
-      "ref": "skills/ai-core-missing-skill-installation@2.0.1",
+      "version": "3.0.0",
+      "ref": "skills/ai-core-missing-skill-installation@3.0.0",
       "dest": ".claude/skills/ai-core-missing-skill-installation",
       "files": {
-        "SKILL.md": "b21649cbf84027d4ef8d1165aefce2b2c0d45c290e65a54a7486584fb4c15989"
+        "SKILL.md": "e51c50d10fa6e595a3fead8116bb4c306a8ecf0d7e54e6787fa74e873f104f69"
       }
     },
     "skills/claude-rule-writing": {
-      "version": "6.1.0",
-      "ref": "skills/claude-rule-writing@6.1.0",
+      "version": "7.0.0",
+      "ref": "skills/claude-rule-writing@7.0.0",
       "dest": ".claude/skills/claude-rule-writing",
       "files": {
-        "SKILL.md": "36065521ab5559c151649684a99ff574aa2942f8b6d250eccfffb85666402932"
+        "SKILL.md": "864c71084dedb17707823089cc0345e423884168dc9bfbe652c3e64e6c8c466c",
+        "references/rule-claim-checking-wording-strength-and-trials.md": "63788a41cb37a9dfc393f69b5588cdc349e559ad6648d83c4bcb7fc1a8031805",
+        "references/rule-filename-and-paths-glob-frontmatter.md": "39c41c22a809ccad52e542ec6f38bec8c441c9be18d726f508ff48260d101475"
       }
     },
     "skills/claude-skill-writing": {
-      "version": "5.1.0",
-      "ref": "skills/claude-skill-writing@5.1.0",
+      "version": "6.0.0",
+      "ref": "skills/claude-skill-writing@6.0.0",
       "dest": ".claude/skills/claude-skill-writing",
       "files": {
-        "SKILL.md": "770c04e884c02dd48f7b489137a22252a8631907eef61efd3fa2e84b1c7f767c"
+        "SKILL.md": "9a342a06c7c92c55452978d99ff30af1556cb8969a2864dea8f13d485bc3ca77",
+        "references/moving-skill-points-into-check-scripts.md": "52f87530597354d7f36c0914e07e8b6d37358abcfc7981b74693c923fee6acf2",
+        "references/skill-claim-checking-wording-strength-and-trials.md": "cb60a4dd65fdbf1f84a8049ad4c96c63ccc24adaa39d8b85b817cba2e53d0de5",
+        "references/skill-name-and-use-when-description.md": "9c6148442d473feb3e42c8f3586a7163f6629737c3288e13eab169d6ce556be8"
       }
     },
     "skills/claude-subagent-writing": {
-      "version": "4.0.0",
-      "ref": "skills/claude-subagent-writing@4.0.0",
+      "version": "5.0.0",
+      "ref": "skills/claude-subagent-writing@5.0.0",
       "dest": ".claude/skills/claude-subagent-writing",
       "files": {
-        "SKILL.md": "db15d53dbce4dde57e50bc780edada12471af67bd175a0ae6ce8beb7c71af86b"
+        "SKILL.md": "430261cc211d5ea6d202519d365a95e5b769cb5b3185f8177153f2eab6e620d9",
+        "references/subagent-body-scope-limits-and-final-message.md": "1d5a1c8b6c7f29777513ad0de9bb3b2fda32df69f36b7a7b505b722e81f2f904",
+        "references/subagent-tools-model-hooks-and-permission-frontmatter.md": "6065e59e52048b99a1d5c4329f2e3d77df424dece94d8b570111d74ac7f92733"
       }
     },
     "skills/guidance-topic-research": {
-      "version": "6.1.0",
-      "ref": "skills/guidance-topic-research@6.1.0",
+      "version": "7.0.0",
+      "ref": "skills/guidance-topic-research@7.0.0",
       "dest": ".claude/skills/guidance-topic-research",
       "files": {
-        "SKILL.md": "f500c43d1d9d5b75a90282cb8f77b29bce57d7823f3e9d3f4e0680bd085394c0",
+        "SKILL.md": "b159ee1c6d45753d91266041857edc394ee4165547ea7b0404257b32671ab4a1",
+        "references/study-benchmark-runs-seeded-cases-and-tool-checks.md": "c72c2eae274594fa31a46c900ce8dc027439309c46d0e68466112b7406f130fc",
+        "references/study-notes-folder-and-final-report-checks.md": "ca27b63bdbbd8b8536e4079c9570e3e872793f1957f316f5aef52e4757746fd1",
         "references/study-prompt-template.md": "a91bad7044cb502ccc1cf7ebf0ce1968cfa3fa1ae4044b9e948315f020c6f5f6"
       }
     }

@@ -1,4 +1,4 @@
-# Baseline for a new Python web service
+# New service `pyproject.toml`: Ruff and type checker
 
 Versions were current on 2026-10-17: ruff 0.17.1, pyright 1.1.414, import-linter 2.15, deptry 0.25.1, semgrep CE 1.181.0, uv 0.12.1. Read the installed versions first and refresh the pins before copying.
 

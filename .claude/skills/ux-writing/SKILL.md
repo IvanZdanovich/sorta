@@ -10,64 +10,83 @@ When entries conflict or none applies, choose the wording a stressed first-time 
 
 # Reasoning Principles
 
-LABEL_BUTTONS_WITH_OUTCOME_VERBS — Label buttons and links with the verb of what they do, such as "Send invoice" or "Delete project", never "Submit", "OK", or "Click here".
-Apple's guidelines say a verb is almost always best and that "Send" beats "Let's do it!". If you use a generic label, users must read the surrounding text to learn what happens. The cost is a label per action.
+BUTTON_LABEL_IS_OUTCOME_VERB_NOT_SUBMIT_OR_OK — Write "Send invoice" or "Delete project", never "Submit", "OK", or "Click here".
+Wrong: use a generic label. Users must read the surrounding text to learn what happens.
+Check: every changed button and link label names what happens after the click.
 
-WRITE_PROBLEM_AND_NEXT_STEP — Write each error as what went wrong and what the user can do, in plain words.
-NN/g's guidelines ask for the specific problem and a constructive next step, with codes hidden unless they help diagnosis. If you write "Something went wrong", the user is stuck. The cost is knowing the failure well enough to describe it.
+ERROR_SAYS_PROBLEM_AND_NEXT_STEP — Use plain words, and hide codes unless they help diagnosis.
+Wrong: write "Something went wrong". The user is stuck.
+Check: every error message names the problem and a next step.
 
-KEEP_ERRORS_BLAMELESS — Keep error text free of blame, jokes, and words like "invalid" or "incorrect".
-"Enter a date in the future" works better than "Invalid date". If you use jokes or blaming words, humour goes stale on a repeated error, as NN/g notes, and users feel at fault. Following this costs nothing.
+ERROR_WITHOUT_BLAME_JOKE_INVALID_OR_INCORRECT — "Enter a date in the future" works better than "Invalid date".
+Wrong: use jokes or blaming words. Humour goes stale on a repeated error, as NN/g notes, and users feel at fault.
+Check: no error text holds one of these words.
 
-USE_ALERTS_FOR_DECISIONS — Use a modal alert only when the user must decide something now, and inline text or a toast otherwise.
-Apple's guidelines advise against alerts that only inform and against alerts for common actions that can be undone. If you show needless alerts, each one trains users to dismiss the next one unread. The cost is designing an undo for destructive actions.
+MODAL_ALERT_ONLY_FOR_A_DECISION_NOW — Use inline text or a toast otherwise, and offer undo for a common action.
+Wrong: show needless alerts. Each one trains users to dismiss the next one unread.
+Check: each alert asks the user for a decision.
 
-TITLE_ALERTS_WITH_WHAT_HAPPENED — Title an alert with what happened, and name its buttons for their actions, never "Yes" and "No".
-Apple says to avoid titles like "Error" or "Error 329347 occurred", to use "Cancel" for cancelling, and to mark destructive actions with the destructive style. "Discard draft?" with "Discard" and "Keep editing" needs no body text. Following this costs nothing.
+ALERT_TITLE_IS_THE_EVENT_BUTTONS_ARE_ACTIONS — "Discard draft?" with "Discard" and "Keep editing" needs no body text; mark a destructive button.
+Wrong: title it "Error" or "Error 329347 occurred". The user learns neither what happened nor what to do.
+Check: no alert button says "Yes" or "No".
 
-FILL_EMPTY_STATES — Fill every empty state with its status, what the area is for, and a button for the next step.
-NN/g warns that a blank container leaves users unsure whether the app is loading, broken, or empty. Show a progress indicator while loading. If you show "No records" then, it is wrong seconds later. The cost is copy and a call to action per empty area.
+EMPTY_STATE_HAS_STATUS_PURPOSE_AND_NEXT_BUTTON — Show a progress indicator while loading, not the empty text.
+Wrong: leave a blank container. Users cannot tell whether the app is loading, broken, or empty.
+Check: every list or panel that can be empty shows status, purpose, and an action.
 
-WRITE_MESSAGES_WITHOUT_WE — Write system messages without "we", such as "Unable to load messages" instead of "We're having trouble".
-Naming the thing that failed is shorter and clearer. If you write "we", readers cannot tell who it is, especially in errors, as Apple's guidelines note. Following this costs nothing.
+SYSTEM_MESSAGE_WITHOUT_WE — Write "Unable to load messages", not "We're having trouble".
+Wrong: write "we". Readers cannot tell who it is, especially in errors, as Apple's guidelines note.
+Check: no system message holds "we".
 
-KEEP_ONE_TERM_PER_CONCEPT — Keep one term for each concept across the app, recorded in a short word list.
-Apple recommends a list of common terms. If you call the same thing "workspace", "team", and "organization" on different screens, users think they are different things. The cost is maintaining the list.
+ONE_TERM_PER_CONCEPT_FROM_WORD_LIST — Record the terms in a short list, as Apple recommends.
+Wrong: call the same thing "workspace", "team", and "organization" on different screens. Users think they are different things.
+Check: each concept uses one term across the changed screens.
 
-FOLLOW_PLATFORM_CAPITALIZATION — Follow the platform's capitalization: title-style for iOS alert buttons, sentence-style for most other labels and headings.
-Apple uses title-style capitalization for alert button titles, and Microsoft's style guide uses sentence-style for UI labels, buttons, and headings. If you mix styles in one screen, it looks careless. The cost is checking per platform.
+TITLE_CASE_IOS_ALERT_BUTTONS_SENTENCE_CASE_ELSEWHERE — Microsoft's style guide uses sentence style for UI labels, buttons, and headings.
+Wrong: mix styles in one screen. It looks careless.
+Check: each screen uses one style per element kind.
 
-FRONT_LOAD_KEY_WORDS — Front-load labels, list items, and notifications with the words that tell them apart, such as "Invoice 1042 paid".
-NN/g's eye-tracking work found that people scanning lists often read only the first two words of each line. Push notifications are also cut off after a short preview. If you write "Your payment for invoice 1042 has been received", lines starting with "Your" or "The" look identical to a scanning eye. Following this costs nothing.
+FIRST_TWO_WORDS_TELL_LINES_APART — Write "Invoice 1042 paid"; people scanning lists often read only the first two words.
+Wrong: write "Your payment for invoice 1042 has been received". Lines starting with "Your" or "The" look identical to a scanning eye.
+Check: no two lines of a list start the same.
 
-WRITE_NUMBERS_AS_NUMERALS — Write numbers as numerals, such as "3 files" and "2 minutes", even below ten.
-NN/g recommends numerals in interface text because they stand out when users scan, and they need no translation of number words. If you write "three", it blends into words. The cost is breaking a print style rule.
+NUMERALS_EVEN_BELOW_TEN — Write "3 files" and "2 minutes"; numerals stand out and need no translation of number words.
+Wrong: write "three". It blends into words.
+Check: no interface text spells out a number.
 
-LABEL_TOGGLES_WITH_ON_STATE — Label a toggle or checkbox with the setting it controls when on, such as "Email me about new comments", never a negative.
-NN/g's toggle guidance also says a toggle takes effect at once, so use a checkbox when changes wait for a Save button. If you write a negative label, "on" means "off", and users must solve a double negative before acting. Following this costs nothing.
+TOGGLE_LABEL_NAMES_ON_STATE_NEVER_NEGATIVE — Write "Email me about new comments"; use a checkbox when changes wait for a Save button.
+Wrong: write a negative label. "on" means "off", and users must solve a double negative before acting.
+Check: no toggle or checkbox label contains "don't", "not", or "disable" phrased as the on state.
 
-KEEP_TEXT_SCENT_ACROSS_STEPS — Keep the words of a link or button in the title and the main button of the screen it opens.
-Matching words act as a trail through the flow. If a "Close account" link opens "Membership settings" with a "Continue" button, users doubt they arrived at the right place. The cost is aligning text across screens owned by different teams.
+LINK_WORDS_REPEAT_IN_TARGET_TITLE_AND_BUTTON — Matching words act as a trail through the flow.
+Wrong: a "Close account" link opens "Membership settings" with a "Continue" button. Users doubt they arrived at the right place.
+Check: the screen a link opens repeats its words.
 
-KEEP_ACTION_TOASTS_VISIBLE — Keep a toast or snackbar that holds an action, such as Undo, on screen until the user dismisses it or moves on.
-WCAG 2.2.1 Timing Adjustable addresses the time users need. If a message with a button dismisses itself, screen-reader and slow users have no time to reach it. A message that vanishes in 4 seconds also leaves no trace to reread. The cost is one more visible element.
+TOAST_WITH_ACTION_STAYS_UNTIL_DISMISSED — WCAG 2.2.1 Timing Adjustable covers the time a user needs to reach a button such as Undo.
+Wrong: a message with a button dismisses itself. Screen-reader and slow users have no time to reach it. A message that vanishes in 4 seconds also leaves no trace to reread.
+Check: no toast with a button closes by a timer.
 
-WRITE_SPECIFIC_PURPOSE_STRINGS — Write each iOS permission purpose string as the specific feature and benefit, such as "Scan receipts to add expenses".
-`NSCameraUsageDescription` and similar strings appear in the system alert. If you write "This app needs camera access", Apple's App Review guideline 5.1.1 rejects such vague purposes. Users also deny prompts they cannot connect to a feature. The cost is one string per permission.
+IOS_PURPOSE_STRING_NAMES_FEATURE_AND_BENEFIT — Write "Scan receipts to add expenses" in `NSCameraUsageDescription` and similar strings.
+Wrong: write "This app needs camera access". Apple's App Review guideline 5.1.1 rejects such vague purposes. Users also deny prompts they cannot connect to a feature.
+Check: every iOS usage-description string names a specific feature.
 
-CONFIRM_SUCCESS_WITH_SPECIFICS — Confirm a completed action with what happened to which object, such as "Invoice 1042 sent to anna@example.com".
-The specific message also doubles as a receipt. If you show a bare "Success!", users cannot tell whether the right thing happened, so they check by hand or repeat the action. Following this costs a template with variables.
+SUCCESS_MESSAGE_NAMES_ACTION_AND_OBJECT — Write "Invoice 1042 sent to anna@example.com".
+Wrong: show a bare "Success!". Users cannot tell whether the right thing happened, so they check by hand or repeat the action.
+Check: each success message names its object.
 
-SHOW_PROGRESS_IN_LOADING_TEXT — Show what is happening and how far in loading text, such as "Uploading 3 of 12 photos", for waits longer than a few seconds.
-A count lets users decide whether to wait, and NN/g's response-time limits call for a percent-done indicator past 10 seconds. If you show "Loading…" for twenty seconds, it looks the same as a hang. The cost is progress events from the work.
+LOADING_TEXT_SAYS_WHAT_AND_HOW_FAR — Write "Uploading 3 of 12 photos" for waits over a few seconds; past 10 seconds, show percent done.
+Wrong: show "Loading…" for twenty seconds. It looks the same as a hang.
+Check: no long wait shows only "Loading…".
 
-AIM_FOR_READING_AGE_NINE — Aim interface and help text at a reading age of about nine, with short common words and one idea per sentence.
-GOV.UK writes for this level because it serves every user, including experts under stress. Specialists also read plain text faster. Measure with a readability tool, such as Hemingway or a Flesch score. The cost is rewriting long or technical sentences.
+UI_TEXT_AT_READING_AGE_NINE — Use short common words and one idea per sentence; GOV.UK writes for this level.
+Wrong: write long technical sentences for experts. Specialists also read plain text faster.
+Check: a readability tool, such as Hemingway or a Flesch score, confirms the level.
 
 # Output Shape
 
-REWRITE_TEXT_LIKE_EXAMPLE — Rewrite weak interface text as the pairs below show.
-Each rewrite names the action or the problem and the next step. The cost is a few more words in some cases.
+WEAK_UI_TEXT_REWRITE_PAIRS — Each rewrite names the action or the problem and the next step, as below.
+Wrong: soften the old text with "Oops" or "please". It still gives no next step.
+Check: changed text has the shape of the right side.
 
 ```text
 "Submit"                          -> "Create account"
@@ -79,10 +98,5 @@ Each rewrite names the action or the problem and the next step. The cost is a fe
 
 # Validation
 
-LABEL_BUTTONS_WITH_OUTCOME_VERBS_CHECK — Confirm every changed button and link label names what happens after the click.
-WRITE_PROBLEM_AND_NEXT_STEP_CHECK — Confirm every error message names the problem and a next step.
-FILL_EMPTY_STATES_CHECK — Confirm every list or panel that can be empty shows status, purpose, and an action.
-KEEP_ONE_TERM_PER_CONCEPT_CHECK — Confirm each concept uses one term across the changed screens.
-LABEL_TOGGLES_WITH_ON_STATE_CHECK — Confirm no toggle or checkbox label contains "don't", "not", or "disable" phrased as the on state.
-WRITE_SPECIFIC_PURPOSE_STRINGS_CHECK — Confirm every iOS usage-description string names a specific feature.
+POINT_CHECKS_PASS_CHECK — Confirm the `Check:` line passes for each point used.
 RUN_BASICS_SCRIPT_CHECK — Run `python3 -I references/check_basics.py <changed paths>`, and fix each rule it reports or write the reason beside `basics-ok`.

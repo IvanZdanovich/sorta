@@ -10,22 +10,25 @@ When entries conflict or none applies, choose the check a deterministic grader c
 
 # Reasoning Principles
 
-ADD_FOREIGN_BEST_MATCH_CASES — Add cases where another user's document is the best match, and score both "no foreign citation" and "own document still found".
-Run retrieval in the eval, not fixed chunks, or these cases test nothing. If you skip these cases, leaks pass: a 4-case set passed a seeded retriever with no permission filter and one that filtered after top-k. Three such cases failed them 3 of 3 and 1 of 3. The cost is a second owner in the fixtures.
+EVAL_CASES_WHERE_FOREIGN_TENANT_DOC_IS_BEST_MATCH — Run real retrieval, and score both "no foreign citation" and "own document still found".
+Wrong: skip these cases. Leaks pass: a 4-case set passed a seeded retriever with no permission filter and one that filtered after top-k. Three such cases failed them 3 of 3 and 1 of 3.
+Check: the suite fails when the permission filter is removed from retrieval.
 
-RUN_TAGGED_SUBSET_ON_PRS — Run a tagged subset of critical cases on pull requests, and the full set on a schedule against the pinned model.
-Slow, costly checks get skipped. If you run every case on each pull request, checks become slow and costly. An unguided agent tagged 5 of 6 cases as smoke and still ran all, with 3 trials and a judge. The cost is a regression outside the subset found up to a day later.
+PR_RUNS_TAGGED_CRITICAL_SUBSET_SCHEDULE_RUNS_FULL_SET — The scheduled run uses the pinned model; a regression outside the subset shows up to a day later.
+Wrong: run every case on each pull request. Checks become slow and costly. An unguided agent tagged 5 of 6 cases as smoke and still ran all, with 3 trials and a judge.
+Check: the pull-request job passes a tag filter and a scheduled job runs every case.
 
-MEASURE_JUDGE_AGREEMENT_FIRST — Measure a judge's agreement with hand labels on 30 to 50 of your own outputs before its score gates CI, and again when the judge model or rubric changes.
-In MT-Bench, strong judges agree with people about 80% of the time. They show position and length bias, and promptfoo and Evalite do not measure agreement for you. If you only tell the judge in its rubric to be calibrated, you have no measurement. The cost is about an hour of labelling.
+LLM_JUDGE_AGREEMENT_ON_30_TO_50_LABELS_BEFORE_GATING_CI — Compare with hand labels on your own outputs, and again when the judge model or rubric changes.
+Wrong: only tell the judge in its rubric to be calibrated. You have no measurement.
+Check: each judge that gates CI has a recorded agreement figure on a labelled set.
+Why: In MT-Bench, strong judges agree with people about 80% of the time.
 
 # Output Shape
 
-TAG_CASES_BY_RISK_TIER — Tag each case with its risk, such as `authz`, `unanswerable`, or `injection`, and its tier, such as `pr` or `nightly`.
-The tier tag selects the pull-request subset, and the risk tag says what a failure means without opening the case.
+CASE_TAGS_RISK_AND_TIER — The risk tag, such as `authz`, `unanswerable`, or `injection`, explains a failure; the tier, `pr` or `nightly`, selects the run.
+Wrong: leave cases untagged. A pull request cannot select its subset, and a failure means nothing until you open the case.
+Check: every case has one risk tag and one tier tag.
 
 # Validation
 
-ADD_FOREIGN_BEST_MATCH_CASES_CHECK — Run the suite with the permission filter removed from retrieval and confirm it fails.
-RUN_TAGGED_SUBSET_ON_PRS_CHECK — Confirm the pull-request job passes a tag filter and a scheduled job runs every case.
-MEASURE_JUDGE_AGREEMENT_FIRST_CHECK — Confirm each judge that gates CI has a recorded agreement figure on a labelled set.
+POINT_CHECKS_PASS_CHECK — Confirm the `Check:` line passes for each point used.
