@@ -9,29 +9,43 @@ Produce a project where each folder is one concept that a person or an agent can
 
 # Reasoning Principles
 
-SPLIT_BY_CONCEPT — Split the code into modules by the concept or feature they serve, such as `search/` or `billing/`, not by technical layer.
-A concept module keeps one feature together, and shared plumbing gets its own module only once two features use it. If you split by layer, such as `models/`, `services/` and `views/`, one feature is scattered over every folder, so each change touches them all. Keep the layout a project already has unless a change shows this problem. The cost is a judgment about where each concept ends.
+MODULES_BY_CONCEPT_NOT_LAYER — Split by feature, such as `search/` or `billing/`; shared plumbing gets a module once two features use it.
+Wrong: split by layer, such as `models/`, `services/` and `views/`. One feature is scattered over every folder, so each change touches them all.
+Check: a feature's change touches one module, or names in its intent why it spans more.
+Why: keep the layout a project already has unless a change shows this problem.
 
-GIVE_EACH_MODULE_A_README — Give a module a `README.md` when it has a purpose, a limit, or a decision that its code cannot show.
-It is the first file a reader or an agent opens. Keep it to what the code cannot say, and link to code rather than copying it. If you write one that repeats the code, it goes stale at the next change. The cost is one more file to update.
+MODULE_README_ONLY_FOR_WHAT_CODE_CANNOT_SHOW — Write a `README.md` for a purpose, a limit, or a decision, and link to code rather than copying it.
+Wrong: write one that repeats the code. It goes stale at the next change.
+Check: each README in a touched module still matches its code and says something the code does not.
 
-EXPOSE_ONE_PUBLIC_SURFACE — Expose each module through one entry file, such as `__init__.py` or `index.ts`, and import other modules only through theirs.
-One entry file keeps a module's internals private. If you reach into another module's files, you couple to its internals, so a refactor inside one module breaks another. The entry file is only a convention until an import linter enforces it. The cost is a list of exports to maintain, and an entry file with side effects can enlarge a frontend bundle.
+ONE_ENTRY_FILE_PER_MODULE_IMPORTS_ONLY_THROUGH_IT — The entry file is `__init__.py` or `index.ts`; it is only a convention until an import linter enforces it.
+Wrong: reach into another module's files. You couple to its internals, so a refactor inside one module breaks another.
+Check: no import reaches past another module's entry file.
+Cost: a list of exports to maintain; an entry file with side effects can enlarge a frontend bundle.
 
-KEEP_TESTS_BESIDE_CODE — Keep tests in the module folder, named by the convention of the language, such as `test_<topic>.py` or `<topic>.test.ts`.
-Tests that need a running system can live in one top-level folder. Where the language's test guide sets a separate tree, such as Python's `tests/` beside `src/`, mirror the module folders there. If you otherwise mirror the source in `tests/`, you must sync it by hand, and a moved module leaves its tests behind.
+TESTS_BESIDE_CODE_IN_MODULE_FOLDER — Name them `test_<topic>.py` or `<topic>.test.ts`; tests that need a running system can live in one top-level folder.
+Wrong: mirror the source in `tests/` without a language guide that asks for it. You sync it by hand, and a moved module leaves its tests behind.
+Check: each module's tests sit in its folder, or in a mirrored tree the language's guide sets.
+Why: where the language's test guide sets a separate tree, such as Python's `tests/` beside `src/`, mirror the module folders there.
 
-KEEP_WORK_FILES_IN_MODULE — Keep a module's `<topic>.intent.md` and `<topic>.review.md` in its folder, and work across modules in `docs/`.
-Then open work is found where the code is, and a glob lists it across the project.
+INTENT_AND_REVIEW_FILES_IN_MODULE_CROSS_MODULE_IN_DOCS — Keep `<topic>.intent.md` and `<topic>.review.md` in the module's folder, and work across modules in `docs/`.
+Wrong: collect all work files in one folder. A reader of the code does not see that work on it is open.
+Check: a glob for `*.intent.md` finds each open work file beside its code.
 
-NAME_FILES_BY_CONTENT — Name each file after the one thing it holds, in the case convention of the language, with a suffix that says its kind.
-A suffix such as `.intent.md`, `.test.ts` or `_test.py` lets tools find files by kind. Put the kind last before the extension: `login-screen.ui.spec.ts`, `test_login_integration.py`, `login_integration_test.go`. If you name a file `utils.py` or `helpers.ts`, it attracts unrelated code. Vitest, Jest and Playwright skip `login.test.integration.ts`, pytest fails on a dotted module name, and Go reads `_js` or `_linux` as a build target.
+FILE_NAMED_BY_ONE_CONTENT_KIND_SUFFIX_LAST — A suffix such as `.test.ts` lets tools find files by kind: `login-screen.ui.spec.ts`, `test_login_integration.py`, `login_integration_test.go`.
+Wrong: name a file `utils.py` or `helpers.ts`. It attracts unrelated code.
+Check: each new file holds the one thing its name says.
+Why: `.intent.md` and `_test.py` work the same way. Vitest, Jest and Playwright skip `login.test.integration.ts`, pytest fails on a dotted module name, and Go reads `_js` or `_linux` as a build target.
 
-MAKE_FILE_NAMES_SPECIFIC — Make each file name say its subject and kind without its folder, and use it once in the project.
-Editor tabs and file search often show the name alone. If you write `commands/search.py`, it looks like any other search module, and `search_commands.py` does not. Two `test_query.py` files in folders without `__init__.py` stopped pytest 9.1 with "import file mismatch". Python needs `_`, because it cannot import `search.commands.py`. Keep names a tool or framework fixes, such as `index.ts` or `models.py`. The cost is a longer name that repeats the folder.
+FILE_NAME_UNIQUE_IN_PROJECT_REPEATS_FOLDER_SUBJECT — Write `search_commands.py`, not `commands/search.py`; keep names a framework fixes, such as `index.ts` or `models.py`.
+Wrong: name two files `test_query.py`, or one `commands/search.py`. Tabs and file search show the name alone.
+Check: Run `git ls-files | sed 's|.*/||' | sort | uniq -d`, and confirm it lists only names a tool or framework fixes, and copies kept on purpose.
+Why: two `test_query.py` files in folders without `__init__.py` stopped pytest 9.1 with "import file mismatch". Python cannot import `search.commands.py`, so use `_`.
 
-SEARCH_NAMES_BEFORE_OPENING — Search by file and symbol name before you open files, and let these commands be the project's map.
-They read the real files, so they are never out of date. If you write a map into `CLAUDE.md` or `AGENTS.md`, it goes stale at the next move: in a 2026 study, such files raised agent cost by over 20% and not success. Use `-w` for whole words, because `\b` finds nothing in `git grep` on macOS. The cost is that a vague name finds too much: `run` gave 275 lines in one project, `unit_trust` four.
+GIT_LS_FILES_AND_GREP_ARE_THE_PROJECT_MAP — Search by file and symbol name before you open files; `-w` matches whole words, but `\b` fails on macOS.
+Wrong: write a map of files into `CLAUDE.md` or `AGENTS.md`. It goes stale at the next move.
+Check: no instruction file lists the project's files, and that `used(name)` was run for each renamed or changed public name.
+Why: in a 2026 study, such files raised agent cost by over 20% and not success. A vague name finds too much with `git grep`: `run` gave 275 lines in one project, `unit_trust` four.
 
 ```text
 file(subject, kind)   git ls-files "*<subject>*<kind>.*"
@@ -40,18 +54,24 @@ used(name)            git grep -nw "<name>"
 tests(name)           git grep -lw "<name>" -- "*test*"
 ```
 
-KEEP_GENERATED_CODE_APART — Keep generated code under a folder or name part that says so, such as `generated/` or `.gen.ts`, never beside hand-written files.
-Then one glob excludes it from lint, coverage and review. If you put it beside hand-written files with no marker, someone may edit a file the next run overwrites. In a study, a generated API client and a generated auth schema sat that way, so every tool needed its own exclude. The cost is an import path that names the generator's output folder.
+GENERATED_CODE_UNDER_GENERATED_FOLDER_OR_GEN_SUFFIX — One glob, such as `generated/` or `.gen.ts`, then excludes it from lint, coverage, and review.
+Wrong: put it beside hand-written files with no marker. Someone may edit a file the next run overwrites. In a study, a generated API client and a generated auth schema sat that way, so every tool needed its own exclude.
+Check: one glob selects every generated file and no hand-written one.
 
-GROW_MODULES_WHEN_NEEDED — Grow a module into sub-modules only when its folder no longer fits on one screen.
-A folder that fits on one screen can still be read at a glance. If you nest in advance, you add paths to learn and imports to keep, for code that may never come.
+SUB_MODULES_ONLY_WHEN_FOLDER_EXCEEDS_ONE_SCREEN — A folder that fits on one screen can still be read at a glance.
+Wrong: nest in advance. You add paths to learn and imports to keep, for code that may never come.
+Check: each sub-module's parent folder no longer fitted on one screen.
 
-CHECK_EVERY_TEST_FILE_RUNS — Fail CI when a test file on disk is missing from the test runner's own list of collected tests.
-Comparing files with `vitest list`, `pytest --collect-only -q`, `go test -list .` or `cargo test -- --list` found every skipped file. If you misname a test file, it is skipped with no warning. Of 23 seeded files, Vitest, Jest, Playwright, pytest, `go test` and Cargo skipped 9, such as `login.e2e.ts`, `tests_login.py` and `tests/integration/login.rs`. Two fresh agents set up CI without this check; the cost is one short script per runner.
+CI_FAILS_WHEN_TEST_FILE_NOT_COLLECTED — Compare files with `vitest list`, `pytest --collect-only -q`, `go test -list .`, or `cargo test -- --list`.
+Wrong: trust a green run. A misnamed test file is skipped with no warning.
+Check: Run the CI's collection check after adding a misnamed test file, and confirm it fails.
+Why: of 23 seeded files, Vitest, Jest, Playwright, pytest, `go test` and Cargo skipped 9, such as `login.e2e.ts`, `tests_login.py` and `tests/integration/login.rs`. Two fresh agents set up CI without this check.
 
 # Output Shape
 
-SHAPE_MODULE_FOLDERS — Shape each module folder as its README when it needs one, its entry file, its code and tests named by topic, and its open work files.
+MODULE_FOLDER_README_ENTRY_CODE_TESTS_WORK_FILES — Name code and tests by topic, as below; the README is there only when needed.
+Wrong: add empty `utils/` and `types/` folders to every module. A reader opens them to find nothing.
+Check: each new module folder follows the shape.
 
 ```text
 src/<pkg>/search/
@@ -64,10 +84,4 @@ src/<pkg>/search/
 
 # Validation
 
-SPLIT_BY_CONCEPT_CHECK — Confirm a feature's change touches one module, or names in its intent why it spans more.
-EXPOSE_ONE_PUBLIC_SURFACE_CHECK — Confirm no import reaches past another module's entry file.
-GIVE_EACH_MODULE_A_README_CHECK — Confirm each README in a touched module still matches its code and says something the code does not.
-MAKE_FILE_NAMES_SPECIFIC_CHECK — Run `git ls-files | sed 's|.*/||' | sort | uniq -d`, and confirm it lists only names a tool or framework fixes, and copies kept on purpose.
-SEARCH_NAMES_BEFORE_OPENING_CHECK — Confirm no instruction file lists the project's files, and that `used(name)` was run for each renamed or changed public name.
-KEEP_GENERATED_CODE_APART_CHECK — Confirm one glob selects every generated file and no hand-written one.
-CHECK_EVERY_TEST_FILE_RUNS_CHECK — Run the CI's collection check after adding a misnamed test file, and confirm it fails.
+POINT_CHECKS_PASS_CHECK — Confirm the `Check:` line passes for each point used.

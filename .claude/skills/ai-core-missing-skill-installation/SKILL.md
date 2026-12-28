@@ -32,49 +32,67 @@ Done when the task goes on with the unit loaded. Report each unit acquired, held
 
 # Reasoning Principles
 
-PREFER_INSTALLED_UNITS — Prefer a skill or rule already installed whose description fits, before searching the catalog.
-Claude Code lists installed skills in every session, and a rule loads with its files. If you search first, you install a second unit for work the first one covers.
+INSTALLED_SKILL_OR_RULE_BEFORE_CATALOG_SEARCH — Claude Code lists installed skills in every session, and a rule loads with its files.
+Wrong: search first. You install a second unit for work the first one covers.
+Check: no installed description fits the task.
 
-NAME_CAPABILITY_IN_CATALOG_TERMS — Name the missing capability by its language, framework, and kind of work, such as `python fastapi api` or `react e2e testing`.
-Catalog units are named and described that way. If you search with the task's own words, such as a ticket title, you find nothing and start research that was not needed.
+CAPABILITY_AS_LANGUAGE_FRAMEWORK_KIND_OF_WORK — Use terms such as `python fastapi api` or `react e2e testing`, as catalog units do.
+Wrong: search with the task's own words, such as a ticket title. You find nothing and start research that was not needed.
+Check: the search terms hold no word from a ticket title.
 
-SEARCH_SEVERAL_TERM_SETS — Search with `ai-core search <terms> --json` two or three times, from the narrowest terms to the widest, ending with one or two words such as `python test`.
-A search needs every term to match. If you search only `python cli argparse pytest`, you miss a Python testing skill that never says argparse. The cost is a few seconds per search, and a wide search returns units you must read.
+AI_CORE_SEARCH_2_TO_3_TIMES_NARROW_TO_WIDE — Run `ai-core search <terms> --json`, ending with one or two words, such as `python test`; every term must match.
+Wrong: search only `python cli argparse pytest`. You miss a Python testing skill that never says argparse.
+Check: the last search used at most two words.
 
-FIT_BY_DESCRIPTION — Fit each unit by its description, choosing one only when the description names the task's situation, never for a matching word alone.
-The description is the unit's trigger. If you pick a unit for one shared word, it loads advice for another stack, and the agent follows it.
+UNIT_CHOSEN_BY_DESCRIPTION_SITUATION_NOT_SHARED_WORD — The description is the unit's trigger.
+Wrong: pick a unit for one shared word. It loads advice for another stack, and the agent follows it.
+Check: each picked description names the task's situation.
 
-ACQUIRE_WITHIN_POLICY — Acquire units with `ai-core acquire <unit> --json`, which installs only what the project's trust policy allows.
-Plain guidance installs at once. A unit that ships scripts, is a hook, or grants itself tools returns `needs_approval`; ask the user to run its `approve_with` command, and continue without it meanwhile.
+AI_CORE_ACQUIRE_WITHIN_TRUST_POLICY — On `needs_approval`, ask the user to run its `approve_with` command, and continue without the unit.
+Wrong: install it another way when approval is needed. A unit that ships scripts, is a hook, or grants itself tools then runs unapproved.
+Check: every install by an agent went through `ai-core acquire`, or through `ai-core add` the user approved.
+Why: `ai-core acquire <unit> --json` installs only what the project's trust policy allows; plain guidance installs at once.
 
-COMMIT_ACQUIRED_UNITS_ALONE — Commit `.ai-core.json`, `.ai-core.lock.json`, and the new `.claude/` files in a commit of their own.
-A commit of their own lets a unit's arrival be reviewed or reverted alone. If you mix these files into code commits, that is no longer possible. The cost is one more commit on the branch.
+ACQUIRED_UNIT_FILES_IN_OWN_COMMIT — It holds `.ai-core.json`, `.ai-core.lock.json`, and the new `.claude/` files.
+Wrong: mix these files into a code commit. Nobody can review or revert the unit's arrival alone.
+Check: Run `git log -1 --name-only` after each acquisition, and confirm the commit holds only ai-core files.
 
-ASK_CALLER_WITHOUT_A_SHELL — Ask the caller by returning `blocked: needs-skill: <capability> — <why the task needs it>` when you cannot run commands.
-An agent without a shell cannot search or install. If you do not return that line, you work without the guidance and return confident work in the wrong style.
+NO_SHELL_RETURNS_BLOCKED_NEEDS_SKILL_LINE — Return `blocked: needs-skill: <capability> — <why the task needs it>` to the caller.
+Wrong: work on without the guidance. You return confident work in the wrong style.
+Check: an agent that cannot run commands ended with this line.
 
-RESEARCH_ONLY_WHEN_NOTHING_FITS — Research a new unit only after every search came back empty or without a fitting description.
-A unit that already exists is ready and reviewed. If you research one anyway, the research takes a long run and its result needs a catalog review.
+NEW_UNIT_RESEARCHED_ONLY_AFTER_EMPTY_SEARCHES — An existing unit is ready and reviewed.
+Wrong: research a unit that exists. The run is long, and its result needs a catalog review.
+Check: every search came back empty or without a fitting description.
 
-DELEGATE_STUDY_TO_RESEARCHER — Delegate the study to the guidance-researcher agent in the foreground, with the capability, the project's stack, and the task that needs it.
-The researcher reads the web and holds no tool that writes, so a web page cannot steer it into changing files. The draft depends on its report. If you run it in the background, a headless session stops it ten minutes after its last turn, losing the study.
+GUIDANCE_RESEARCHER_IN_FOREGROUND — Give it the capability, the project's stack, and the task; it holds no tool that writes.
+Wrong: run it in the background. A headless session stops it ten minutes after its last turn, losing the study.
+Check: the report arrived before the draft was started.
+Why: the researcher reads the web, so a web page cannot steer it into changing files.
 
-DRAFT_NEW_UNITS_IN_CATALOG — Draft a new unit in an ai-core checkout, never as an unmanaged file under `.claude/`.
-Use `../ai-core` if it exists, or clone the `source` in `.ai-core.json` there. If you write an unmanaged file instead, it is never updated or reviewed, and it blocks the published unit from installing later.
+DRAFT_IN_AI_CORE_CHECKOUT_NOT_UNMANAGED_IN_CLAUDE — Use `../ai-core` if it exists, or clone the `source` in `.ai-core.json` there.
+Wrong: write an unmanaged file under `.claude/`. Nobody updates or reviews it, and it blocks the published unit from installing later.
+Check: no new file under `.claude/` is missing from `.ai-core.lock.json`.
 
-PUBLISH_DRAFTS_ONLY_BY_REVIEW — Publish a draft only by a pull request to ai-core, which a person merges.
-Every project installs from the catalog, and every agent follows what it says. A unit written by an agent from web pages needs a human check before it reaches them.
+DRAFT_PUBLISHED_ONLY_BY_PR_A_PERSON_MERGES — Every project installs from the catalog, and every agent follows what it says.
+Wrong: merge your own draft. Text an agent took from web pages reaches every project unchecked.
+Check: each drafted unit has an open pull request and was not merged by an agent.
 
-USE_DRAFT_LOCALLY_MEANWHILE — Use the draft in this project meanwhile, installed with `ai-core add <unit> --from <checkout>`, so the task goes on.
-The unit stays on the checkout until it is removed and added again. After the merge, run `ai-core remove <unit>` and `ai-core add <unit>` to move to the release.
+DRAFT_USED_LOCALLY_BY_ADD_FROM_CHECKOUT — Install it with `ai-core add <unit> --from <checkout>`, so the task goes on.
+Wrong: wait for the merge. The task stands still for a review that may take days.
+Check: the task used the draft, and the switch to the release is noted.
+Why: the unit stays on the checkout until it is removed and added again. After the merge, run `ai-core remove <unit>` and `ai-core add <unit>`.
 
-RELOAD_SKILLS_WHEN_TOLD — Reload skills when an install reports that it created `.claude/skills/`, by asking the user to run `/reload-skills`.
-Claude Code watches only the skills folders that existed when the session started. If you skip the reload, the new skill exists on disk but no agent can call it.
+RELOAD_SKILLS_WHEN_CLAUDE_SKILLS_FOLDER_IS_NEW — Ask the user to run `/reload-skills` when an install reports that it created `.claude/skills/`.
+Wrong: skip the reload. The new skill exists on disk but no agent can call it.
+Check: the new skill is in the session's list.
 
 # Output Shape
 
-REPORT_EACH_UNIT — Report each unit on one line at the end: its id and version, and whether it was installed, held back for approval, or drafted.
-The caller and the user learn from this what changed in `.claude/` and what still waits for them.
+ONE_LINE_PER_UNIT_ACQUIRED_HELD_BACK_OR_DRAFTED — Give its id and version, as below.
+Wrong: mention only what was installed. The user does not learn what still waits for approval.
+Check: every unit touched has a line.
+Why: The caller and the user learn from this what changed in `.claude/` and what still waits for them.
 
 ```text
 acquired skills/python-fastapi-development@1.2.0
@@ -84,7 +102,4 @@ drafted skills/grpc-api-development — https://github.com/<org>/ai-core/pull/42
 
 # Validation
 
-ACQUIRE_WITHIN_POLICY_CHECK — Confirm every install by an agent went through `ai-core acquire`, or through `ai-core add` the user approved.
-COMMIT_ACQUIRED_UNITS_ALONE_CHECK — Run `git log -1 --name-only` after each acquisition, and confirm the commit holds only ai-core files.
-DRAFT_NEW_UNITS_IN_CATALOG_CHECK — Confirm no new file under `.claude/` is missing from `.ai-core.lock.json`.
-PUBLISH_DRAFTS_ONLY_BY_REVIEW_CHECK — Confirm each drafted unit has an open pull request and was not merged by an agent.
+POINT_CHECKS_PASS_CHECK — Confirm the `Check:` line passes for each point used.
