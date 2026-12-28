@@ -158,11 +158,11 @@
       }
     },
     "skills/software-supply-chain-security": {
-      "version": "2.0.0",
-      "ref": "skills/software-supply-chain-security@2.0.0",
+      "version": "2.1.0",
+      "ref": "skills/software-supply-chain-security@2.1.0",
       "dest": ".claude/skills/software-supply-chain-security",
       "files": {
-        "SKILL.md": "2ab157abf5f621713b1b1fcfc02718d62fc5d5b4b4444471fbe85aa06a6cf333",
+        "SKILL.md": "ec038d66ed7d80f5128c124a55bb49436d0e22defbf4a865d7461cacbc1da975",
         "references/ci-frozen-install-osv-scan-and-advisory-order.md": "81e5d18572905d92ce6c22e049818ba8dea74187de7efe9f2f26f8db5488d44e",
         "references/gitleaks-history-baseline-and-fake-test-keys.md": "20190105a41e7f876c4c811dc541995b686f28535e2401ddc9fb7f2c14804cf0",
         "references/npm-pnpm-uv-release-age-and-install-script-settings.md": "72bc67606cb2f4ecd8747b4c1faaad76944515027a676163314029022465772c"
