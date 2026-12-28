@@ -81,8 +81,12 @@ def _test(key, value) -> tuple[str, list[str]]:
 
 
 def _found(db, query):
-    """Return (source, condition, args, words, total). Falls back from all-words to any-word when nothing matches."""
+    """Return (source, condition, args, words, total). Falls back from all-words to any-word when nothing matches.
+
+    Items in the Trash are found only by `status:trashed`."""
     where, params, words = parse(query)
+    if not (any("f.status" in clause for clause in where) and "trashed" in params):
+        where.append("f.status <> 'trashed'")
     for joiner in (" AND ", " OR "):
         clauses, args, source = list(where), list(params), "files f"
         if words:

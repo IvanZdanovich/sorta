@@ -7,7 +7,7 @@
 - **Take your workflow to another computer** in one file, with `sorta workflow export` and `import` or on the page.
 - **Work on many items at once**: tick items, a range or a whole list, then approve, skip, copy, move, group, tag, rename or set aside.
 - **Move originals to the Trash**, one or many. Sorta checks the remaining copy first, asks before a file without a copy goes, and Undo
-  puts them back until you empty the Trash.
+  puts them back until you empty the Trash. Until then they are listed under **In Trash** only.
 - **Undo covers decisions too**: approvals, skips, groups, tags and typed details, step by step with file changes. Command or Control + Z
   works as well. After undoing a copy, items are approved again, as before the copy, instead of back in To review.
 - **Search in long lists of choices**: lists with more than 5 choices have a search field.

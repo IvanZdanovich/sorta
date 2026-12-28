@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from sorta import analyze, batch, organize, safety, scan
+from sorta import analyze, batch, organize, safety, scan, search
 from sorta import db as store
 
 
@@ -136,6 +136,15 @@ class SelectionTest(LibraryTest):
         self.assertEqual((self.status(one, two), len(organize.set_aside_list(self.db)), organize.sources(self.db, one)), (["quarantined", "quarantined"], 2, []))
         organize.undo(self.db, self.lib)
         self.assertEqual((self.left(), self.status(one, two)), (["a.txt", "b.txt"], ["analyzed", "analyzed"]))
+
+    def test_items_in_the_trash_are_found_only_there(self):
+        one, two = self.add("a.txt", "b.txt")
+        batch.change_tag(self.db, [one, two], "topic:garden", True)
+        self.trash([one], alone=[one])
+        found = {q: search.ids(self.db, q) for q in ("", "topic:garden", "-status:approved", "status:trashed", "status:trashed topic:garden")}
+        self.assertEqual(found, {"": [two], "topic:garden": [two], "-status:approved": [two], "status:trashed": [one],
+                                 "status:trashed topic:garden": [one]})
+        self.assertEqual(search.facets(self.db)["topic"], [("garden", 1)])
 
     def test_the_summary_counts_what_each_operation_changes(self):
         one, two, three = self.add("a.txt", "b.txt", "c.txt")

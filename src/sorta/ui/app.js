@@ -10,7 +10,7 @@ const STATUSES=[
   ["trashed","In Trash","Items whose originals you moved to the Trash","Undo puts the latest ones back. For older ones, use Put Back in the Trash, then read their folder again under Start.","Nothing here."],
   ["pending","Not analyzed","Found but not analyzed yet. Choose their folder under Start","The AI has not read these yet. Choose their folder under Start to continue.","Everything is analyzed."],
   ["error","Failed","Items that could not be analyzed","The AI could not read these. Open one to see why.","Nothing failed."],
-  ["","All items","All items, whatever their status","Every item Sorta knows, whatever its status.","Nothing here yet. Choose a folder under Start."]];
+  ["","All items","All items except those in the Trash","Every item Sorta knows, except those in the Trash.","Nothing here yet. Choose a folder under Start."]];
 let status="analyzed",files=[],current=null,seq=0,msgTimer,pane="",drawing=false,dirty=false,poll,pressed=null,writing=0,last={},elsewhere=0,advancing=false,opener=null;
 const PAGE=60,MAX_PAGE=300,narrow=matchMedia("(max-width:1000px)");
 let shown={q:"",total:0,confident:0};  // what the list shows now; the actions above it cover exactly this
@@ -155,7 +155,7 @@ const sideBtn=(key,label,hint,open,note="")=>navBtn("pane:"+key,{hint,className:
 const paneBtn=(key,label,hint,open,note="")=>navBtn("pane:"+key,{hint,className:pane===key?"on":"",ariaCurrent:pane===key?"page":"",onclick:guard(()=>open())},el("span",{textContent:label}),el("span",{textContent:note}));
 async function overview(){
   const focusedKey=document.activeElement?.closest?.("#nav")?document.activeElement.dataset.navKey:null;
-  const o=await api("/api/overview"),all=Object.entries(o.counts).reduce((a,[k,n])=>k==="flagged"?a:a+n,0),nav=[
+  const o=await api("/api/overview"),all=Object.entries(o.counts).reduce((a,[k,n])=>k==="flagged"||k==="trashed"?a:a+n,0),nav=[
     el("h2",{textContent:"Set up"}),
     sideBtn("groups","Groups","Add or describe the groups that items are sorted into",openGroups,o.moves?`${o.moves} to move`:""),
     sideBtn("names","File names","Choose how files and folders in the library are named",openNames),

@@ -1182,6 +1182,24 @@ class SelectionTest(PageTest):
         self.expect_text("#total", "Select all 1 item")
         self.assertFalse(page.locator("#selection").is_visible())
 
+    def test_a_removed_item_leaves_all_items_at_once(self):
+        from playwright.sync_api import expect
+        self.add(2)
+        page = self.open(path="queue=all")
+        self.select("Invoice 000")
+        self.button("Original to Trash…").click()
+        dialog = page.get_by_role("dialog")
+        dialog.get_by_role("checkbox").check()
+        self.button("Move 1 file to Trash", dialog).click()
+        self.expect_text("#msg", "1 file moved to the Trash")
+        expect(page.locator("#grid strong")).to_have_text(["Invoice 001"])
+        everything = page.locator("#nav button", has_text="All items")
+        expect(everything).to_have_text("All items1")
+        self.list("In Trash")
+        expect(page.locator("#grid strong")).to_have_text(["Invoice 000"])
+        page.locator("#undo").click()
+        expect(everything).to_have_text("All items2")
+
     def test_originals_go_to_the_trash_and_come_back(self):
         self.add(2, status="approved")
         organize.apply(self.db, self.lib)
