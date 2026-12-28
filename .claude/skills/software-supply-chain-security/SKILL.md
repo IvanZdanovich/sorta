@@ -96,6 +96,10 @@ Why: later-hijacked axios scored 7.2 and nx 7.9, above flask at 7.1 and vite at 
 
 # Output Shape
 
+CONFIG_PER_PACKAGE_MANAGER_AND_THREE_CI_GATE_STEPS — See `references/npm-pnpm-uv-release-age-and-install-script-settings.md` and `references/ci-frozen-install-osv-scan-and-advisory-order.md`.
+Wrong: write the config and leave CI as it was. A machine without the config still installs the package.
+Check: each package manager in use has its config, and CI runs the frozen install and both scans.
+
 # Validation
 
 POINT_CHECKS_PASS_CHECK — Confirm the `Check:` line passes for each point used, here and in the reference files read.
