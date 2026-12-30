@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 - 2026-12-28
+## 0.3.0 - 2026-12-30
 
 - **Your own rules**: files that a search finds get the name and the folder you choose, such as `Flat/{yyyy}`.
 - **Sorta learns your habits**: it suggests rules from names you type and from folders you already keep in order.
