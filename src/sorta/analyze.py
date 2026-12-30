@@ -1,6 +1,7 @@
 """Combine extraction, the local LLM and plain checks into title, category, date and tags."""
 import hashlib
 import re
+import sqlite3
 from datetime import date, datetime
 from pathlib import Path
 
@@ -81,7 +82,10 @@ def _date_in_name(name: str) -> str:
 def choose_date(kind, extracted: Extracted, answer, name, mtime) -> tuple[str, str]:
     captured = extracted.meta.get("captured", "")
     if captured.endswith("Z"):  # QuickTime stores UTC; file by the local day
-        captured = datetime.fromisoformat(captured).astimezone().isoformat()
+        try:
+            captured = datetime.fromisoformat(captured).astimezone().isoformat()
+        except (ValueError, OverflowError):
+            pass  # not a real time; its day may still be readable
     content = parse_date(answer.get("date"))
     # Small models invent dates, so the year must be visible in the text.
     if content and not re.search(rf"(?<!\d){content[:4]}(?!\d)|[./-]{content[2:4]}(?!\d)", extracted.text):
@@ -288,7 +292,7 @@ def analyze_one(db, f, state: Path, helper: MediaHelper, use_llm=True, engine=No
         ex, note = Extracted(), str(e)  # still file it by name and date, flagged as low confidence
         if isinstance(e, DamagedError):
             issue, issue_note = "damaged", note
-    analyzer = "rules"
+    analyzer = "" if note else "rules"  # reading a damaged file again would not help
     answer = fallback(dominant_kind, ex, f["name"])
     groups = Groups(db)
     allowed = groups.choices(dominant_kind)
@@ -319,6 +323,10 @@ def analyze_one(db, f, state: Path, helper: MediaHelper, use_llm=True, engine=No
         tags = [("type", "folder"), *[t for t in tags if t != ("type", "folder")]]
     keywords = " ".join([*map(str, answer.get("keywords", [])), *(x.replace("_", " ") for x in ex.labels)])
     title = str(answer["title"]).strip()
+    typed = f["status"] == "error" and f["edited"]  # by the user, while the file could not be read
+    if typed:
+        title = f["title"] or title
+        tags += store.get_tags(db, f["id"])
     if not issue and f["kind"] != "folder":
         issue_note = quality.low_quality(f["kind"], answer["category"], ex.meta, groups.is_document(answer["category"]))
         issue = "low-quality" if issue_note else ""
@@ -358,9 +366,12 @@ def analyze(db, state: Path, use_llm=True, limit=None, progress=lambda *a: None,
             try:
                 analyze_one(db, f, state, helper, use_llm, engine)
                 counts["analyzed"] += 1
-            except (ExtractError, OSError) as e:
+            except (llm.LLMUnavailable, sqlite3.Error):
+                raise  # not about this file
+            except Exception as e:  # one odd file must not stop the others
                 db.rollback()
-                store.update(db, file_id, status="error", error=str(e))
+                known = isinstance(e, (ExtractError, OSError))
+                store.update(db, file_id, status="error", error=str(e) if known else f"This file could not be analyzed: {e}")
                 db.commit()
                 counts["failed"] += 1
             progress(n, len(ids), store.get(db, file_id))

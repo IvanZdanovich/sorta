@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.0 - 2026-12-30
+
+- **Undo works after a renamed file was edited** and its folder read again. Before, it failed every time.
+- **Files set aside stay listed**, also after the file that was kept has been edited and read again. The same goes for files in the Trash.
+- **Undo goes on past a copy that has to stay** in the library, because it was edited or its original is gone. It says so once.
+- **One odd file no longer stops the reading of a folder.** It is listed under Failed, and the others are read.
+- **Long names in other alphabets**, such as Cyrillic, keep their type at the end, and equal ones are kept apart by a code.
+- A folder that holds the Sorta library is never treated as one item.
+- **A list that is slow or fails to load** no longer shows the items of the list before it, nor a button to copy them.
+- **A double click on Approve or Skip** decides about one item only.
+- **The Back button of the browser** returns to the list before. On a phone, the menu closes after you choose a list.
+- Failed items can be tagged, and what you type on them stays when they are read later.
+- A damaged file no longer brings up "Read again" each time, and undoing "Set aside" also removes its note.
+- Many requests at once are all answered, and a closed browser tab prints no errors in the terminal.
+
 ## 0.3.0 - 2026-12-30
 
 - **Your own rules**: files that a search finds get the name and the folder you choose, such as `Flat/{yyyy}`.

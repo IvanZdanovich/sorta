@@ -32,6 +32,10 @@ Wrong: make a new key for each attempt. The server sees two operations and creat
 Check: the same create sent twice makes one record and returns one result.
 Why: Stripe saves the first response's status and body per key, rejects reuse with different parameters, and prunes keys after 24 hours.
 
+IDEMPOTENCY_KEY_KEPT_LONGER_THAN_LAST_POSSIBLE_RETRY — Count queue backoff and manual replays from a dead-letter table, not only the client's own attempts.
+Wrong: rely on a 24-hour key, as Stripe prunes them, under a job that retries for days. A late retry then charges again.
+Check: the longest retry path is shorter than the key's lifetime, or the job looks up the result before it writes.
+
 RETRY_DECORATOR_HAS_EXCEPTION_STOP_AND_WAIT — Or use stamina, whose defaults are bounded.
 Wrong: write a bare `@retry`. Tenacity 9.2 retries forever, with no delay, on any exception, so one failure becomes a busy loop.
 Check: no retry decorator is used without an exception filter and a stop condition.

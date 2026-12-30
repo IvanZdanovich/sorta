@@ -29,6 +29,15 @@ class FolderSupportTest(unittest.TestCase):
             p.write_text(body)
         return folder
 
+    def test_a_folder_that_holds_the_library_is_never_kept_whole(self):
+        folder = self._make_folder("Documents", {"invoice.txt": "Invoice", "logo.psd": "x", ".sorta-keep": ""})
+        lib = folder / "Sorta"
+        db = store.connect(lib / ".sorta")
+        self.addCleanup(db.close)
+        for root, options in ((self.src, {}), (self.src, {"as_folders": True}), (folder, {})):
+            scan.scan(db, [root], lib, **options)
+            self.assertEqual([(f["kind"], f["name"]) for f in db.execute("SELECT * FROM files")], [("document", "invoice.txt")])
+
     def test_auto_detects_project_and_bundle_folders_and_files_with_companions(self):
         # Project folder (pyproject.toml) + bundle folder (invoice + unsupported .psd companion)
         self._make_folder("acme_invoice_pack", {

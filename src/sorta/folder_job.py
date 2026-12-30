@@ -232,5 +232,5 @@ def summary(db, folder: Path) -> dict:
         found["unread"] += f["status"] == "pending"
         if f["status"] == "analyzed" and not f["edited"]:
             readers.add(f["analyzer"])
-    found["models"] = sorted(readers)
+    found["models"] = sorted(readers - {""})  # without files that no model can read
     return found

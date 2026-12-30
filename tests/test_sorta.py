@@ -5,6 +5,7 @@ import io
 import json
 import os
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -21,7 +22,7 @@ from unittest import mock
 from sorta import cli
 from sorta import db as store
 from sorta import extract as extractor
-from sorta import faces, finder, llama, llm, organize, quality, safety, scan, search, server
+from sorta import faces, finder, folder_job, llama, llm, organize, quality, safety, scan, search, server
 from sorta.analyze import analyze, choose_date, cross_check, original_title
 from sorta import groups as grouping
 from sorta import names
@@ -142,6 +143,50 @@ class AnalyzeTest(Base):
         store.set_tags(self.db, 1, [("topic", "beach")])
         store.set_tags(self.db, 2, [("topic", "beaches")], merge_plurals=True)
         self.assertEqual(store.get_tags(self.db, 2), [("topic", "beach")])
+
+    def test_an_impossible_capture_time_is_read_as_a_plain_date(self):
+        extracted = Extracted(meta={"captured": "2020:01:02 10:00:00Z"})
+        self.assertEqual(choose_date("photo", extracted, {}, "x.jpg", 0), ("2020-01-02", "metadata"))
+
+    def test_half_an_emoji_from_the_model_does_not_stop_the_run(self):
+        self.put("a.txt")
+        scan.scan(self.db, [self.src], self.lib)
+        reply = {"choices": [{"message": {"content": json.dumps(ANSWER | {"title": "Party \ud83c", "event": "none"})}}]}
+        with mock.patch.object(faces, "ready", return_value=False), mock.patch.object(llm, "check"), mock.patch.object(llm, "blind", return_value=False), \
+                mock.patch.object(llm, "_call", return_value=reply), mock.patch.object(llm, "current", return_value=dict(provider="openai", url="", model="m")):
+            self.assertEqual(analyze(self.db, self.lib / ".sorta"), {"analyzed": 1, "failed": 0})
+        self.assertEqual(self.only()["title"], "Party")
+
+    def test_one_file_that_breaks_the_analysis_does_not_stop_the_others(self):
+        self.put("a.txt", "first")
+        self.put("b.txt", "second")
+        scan.scan(self.db, [self.src], self.lib)
+        read = extractor.extract
+
+        def broken(path, *rest):
+            if path.name == "a.txt":
+                raise RuntimeError("odd content")
+            return read(path, *rest)
+        with mock.patch("sorta.analyze.extract", side_effect=broken), mock.patch.object(faces, "ready", return_value=False):
+            self.assertEqual(analyze(self.db, self.lib / ".sorta", use_llm=False), {"analyzed": 1, "failed": 1})
+        found = {f["name"]: (f["status"], f["error"]) for f in self.db.execute("SELECT * FROM files")}
+        self.assertEqual(found, {"a.txt": ("error", "This file could not be analyzed: odd content"), "b.txt": ("analyzed", "")})
+
+    def test_a_damaged_file_does_not_ask_to_be_read_again(self):
+        self.put("a.txt")
+        self.put("empty.txt", "")
+        self.ingest()
+        self.assertEqual(folder_job.summary(self.db, self.src)["models"], [llm.model_name()])
+
+    def test_what_was_typed_on_a_failed_item_stays_when_it_is_read(self):
+        self.put("a.txt")
+        self.ingest()
+        self.db.execute("UPDATE files SET status='error', title=''")
+        store.set_tags(self.db, 1, [])
+        organize.edit(self.db, 1, {"title": "Mine", "tags": [("topic", "garden")]})
+        self.ingest()
+        self.assertEqual((self.only()["status"], self.only()["title"]), ("analyzed", "Mine"))
+        self.assertIn(("topic", "garden"), store.get_tags(self.db, 1))
 
 
 class OrganizeTest(Base):
@@ -269,6 +314,22 @@ class OrganizeTest(Base):
         self.assertIn(("year", "2023"), tags)
         self.assertNotIn(("year", "2024"), tags)
 
+    def test_undo_goes_on_past_a_copy_that_has_to_stay(self):
+        source = self.put("a.txt")
+        self.ingest()
+        first = self.only()["id"]
+        organize.edit(self.db, first, {"tags": [("topic", "earlier")]})
+        self.approve()
+        organize.apply(self.db, self.lib)
+        source.unlink()
+        filed = Path(self.only()["library_path"])
+        result = organize.undo(self.db, self.lib)
+        self.assertEqual((result["undone"], result["message"], len(result["errors"])), (0, "Nothing was undone", 1))
+        self.assertTrue(filed.is_file())
+        self.assertEqual(self.only()["status"], "applied")
+        self.assertEqual(organize.undo(self.db, self.lib)["message"], "1 item is as it was before")
+        self.assertNotIn(("topic", "earlier"), store.get_tags(self.db, first))
+
 
 class RenameOriginalsTest(Base):
     def names(self):
@@ -309,6 +370,59 @@ class RenameOriginalsTest(Base):
         self.assertEqual(len(organize.sources(self.db, self.only()["id"])), 1)
         organize.undo(self.db, self.lib)
         self.assertEqual(self.names(), ["a.txt"])
+
+    def edit_and_read_again(self, path):
+        path.write_text(INVOICE + "\ncorrected by hand")
+        self.ingest()
+
+    def test_undo_after_a_renamed_file_was_edited_and_read_again(self):
+        self.put("a.txt")
+        self.ingest()
+        organize.rename_originals(self.db, self.src, {str(self.src / "a.txt")})
+        renamed = next(self.src.iterdir())
+        self.edit_and_read_again(renamed)
+        result = organize.undo(self.db, self.lib)
+        self.assertEqual((result["message"], result["errors"]), ("1 old name restored", []))
+        self.assertEqual([p.name for p in self.src.iterdir()], ["a.txt"])
+        self.assertEqual([(f["status"], organize.sources(self.db, f["id"])) for f in self.db.execute("SELECT * FROM files")],
+                         [("analyzed", [self.src / "a.txt"])])
+        self.assertIsNone(organize.latest_batch(self.db))
+
+    def test_undo_of_two_renames_after_the_file_was_edited(self):
+        self.put("a.txt")
+        self.ingest()
+        organize.rename_originals(self.db, self.src, {str(self.src / "a.txt")})
+        store.update(self.db, self.only()["id"], custom_name="mine")
+        organize.rename_originals(self.db, self.src, {str(p) for p in self.src.iterdir()})
+        self.edit_and_read_again(self.src / "mine.txt")
+        for _ in range(2):
+            self.assertEqual(organize.undo(self.db, self.lib)["message"], "1 old name restored")
+        self.assertEqual([p.name for p in self.src.iterdir()], ["a.txt"])
+
+    def test_undo_of_a_rename_whose_record_an_earlier_version_deleted(self):
+        self.put("a.txt")
+        self.ingest()
+        organize.rename_originals(self.db, self.src, {str(self.src / "a.txt")})
+        self.db.execute("INSERT INTO files(sha256,size,mtime,name,ext,kind) VALUES('other',1,0,'x','txt','document')")  # so that no id is used twice
+        store.delete_file(self.db, 1)
+        self.edit_and_read_again(next(self.src.iterdir()))
+        self.assertEqual(organize.undo(self.db, self.lib)["message"], "1 old name restored")
+        self.assertEqual([p.name for p in self.src.iterdir()], ["a.txt"])
+        self.assertEqual([r["path"] for r in self.db.execute("SELECT path FROM paths")], [str(self.src / "a.txt")])
+        self.assertIsNone(organize.latest_batch(self.db))
+
+    def test_a_copy_set_aside_stays_listed_after_the_kept_file_was_edited(self):
+        self.put("a.txt")
+        self.put("a copy.txt")
+        self.ingest()
+        organize.triage(self.db, self.lib)
+        self.edit_and_read_again(self.src / "a.txt")
+        (item,) = organize.set_aside_list(self.db)
+        self.assertEqual(item["src"], str(self.src / "a copy.txt"))
+        self.assertEqual(store.get(self.db, item["file_id"])["status"], "quarantined")
+        self.assertEqual(organize.put_back_op(self.db, self.lib, item["op_id"])["errors"], [])
+        self.assertEqual((self.src / "a copy.txt").read_text(), INVOICE)
+        self.assertEqual(store.get(self.db, item["file_id"])["status"], "analyzed")
 
 
 class RunSettingsTest(Base):
@@ -818,6 +932,30 @@ class NamesTest(Base):
         self.assertEqual(organize.undo(self.db, self.lib)["undone"], 3)
         self.assertEqual(listing(), before)
 
+    def test_long_names_in_other_alphabets_keep_their_type_and_code(self):
+        title = "Договор аренды жилого помещения по адресу улица Академическая дом двенадцать квартира"
+        self.put("a.txt", "one")
+        self.put("b.txt", "two")
+        self.ingest()
+        for f in self.db.execute("SELECT id FROM files").fetchall():
+            store.update(self.db, f["id"], title=title, date="2024-03-01")
+            store.set_tags(self.db, f["id"], [("type", "contract")])
+        plan = organize.filing_plan(self.db, self.lib)
+        stems = [item["target"].stem for item in plan]
+        codes = [item["file"]["sha256"][:6] for item in plan]
+        self.assertTrue(stems[0].startswith("2024_03_Договор_аренды_жилого_помещения"))
+        self.assertTrue(stems[0].endswith("_contract"))
+        self.assertTrue(stems[1].endswith(f"_{codes[1]}_contract"))
+        self.assertLessEqual(max(len(stem.encode()) for stem in stems), 150)
+
+    def test_long_typed_names_are_kept_apart_by_the_code(self):
+        self.put("a.txt", "one")
+        self.put("b.txt", "two")
+        self.ingest()
+        self.db.execute("UPDATE files SET custom_name=?", ("x" * 150,))
+        plan = organize.filing_plan(self.db, self.lib)
+        self.assertEqual([item["target"].stem for item in plan], ["x" * 150, "x" * 143 + "_" + plan[1]["file"]["sha256"][:6]])
+
 
 class QualityTest(unittest.TestCase):
     def test_rules(self):
@@ -1219,6 +1357,47 @@ class ServerTest(Base):
         self.assertEqual(self.call(f"/api/quarantined/{issue_item['op_id']}/put-back", {})[1]["undone"], 1)
         self.assertTrue(bad.exists())
         self.assertEqual(self.call("/api/overview")[1]["set_aside"], 0)
+
+    def test_a_failed_item_without_a_title_takes_a_tag(self):
+        self.db.execute("UPDATE files SET status='error', title='' WHERE id=1")
+        self.db.commit()
+        code, body = self.call("/api/files/1", {"title": "", "summary": "", "tags": ["topic:garden"]})
+        self.assertEqual((code, body.get("tags")), (200, ["topic:garden"]))
+        self.db.execute("UPDATE files SET title='Named' WHERE id=1")
+        self.db.commit()
+        self.assertEqual(self.call("/api/files/1", {"title": ""}), (400, {"error": "Title cannot be empty"}))
+
+    def address(self):
+        parts = urllib.parse.urlsplit(self.base)
+        return parts.hostname, parts.port
+
+    def test_a_browser_that_hangs_up_leaves_no_trace_in_the_terminal(self):
+        host, port = self.address()
+        ask = f"GET /app.js HTTP/1.1\r\nHost: {host}:{port}\r\nX-Sorta-Token: {self.token}\r\n\r\n".encode()
+        with contextlib.redirect_stderr(io.StringIO()) as printed:
+            for sent in (ask, ask[:20]) * 15:
+                s = socket.create_connection((host, port))
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # closing resets the connection
+                s.sendall(sent)
+                s.close()
+            time.sleep(0.5)
+        self.assertEqual(printed.getvalue(), "")
+        self.assertEqual(self.call("/api/overview")[0], 200)
+
+    def test_many_requests_at_once_are_all_answered(self):
+        srv, url = server.make_server(self.lib)
+        self.addCleanup(srv.server_close)
+        host, port = srv.server_address[:2]
+        waiting = []
+        for _ in range(60):  # all of them before the first is answered
+            s = socket.create_connection((host, port), timeout=5)
+            self.addCleanup(s.close)
+            waiting.append(s)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        for s in waiting:
+            s.sendall(f"GET /favicon.ico HTTP/1.0\r\nHost: {host}:{port}\r\n\r\n".encode())
+        self.assertEqual({s.recv(12) for s in waiting}, {b"HTTP/1.0 204"})
 
 
 class ExtractSecurityTest(Base):

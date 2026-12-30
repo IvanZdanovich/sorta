@@ -19,3 +19,7 @@ Check: no shared function has a mode parameter for one caller.
 FORWARDING_LAYER_MERGED — A layer earns its name only by knowing something the next one does not.
 Wrong: keep a forwarding layer. Readers learn a name with nothing behind it.
 Check: no layer only forwards calls.
+
+MOVED_OR_MERGED_CODE_KEEPS_ITS_CHECKS_AND_ERROR_HANDLING — List the input checks, error branches, and cleanup of each old version first.
+Wrong: keep the shorter of two near-copies. The other one closed the file on failure, and now nothing does.
+Check: each check, error branch, and cleanup of the old code is in the new code, or its removal has a reason.

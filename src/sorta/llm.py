@@ -205,7 +205,8 @@ def _content(reply) -> dict:
     try:
         text = reply["message"]["content"] if "message" in reply else reply["choices"][0]["message"]["content"]
         text = re.sub(r"(?s)^\s*<think>.*?</think>", "", text).strip()
-        return json.loads(re.sub(r"(?s)^```(?:json)?\s*(.*?)\s*```$", r"\1", text))
+        answer = json.loads(re.sub(r"(?s)^```(?:json)?\s*(.*?)\s*```$", r"\1", text))
+        return json.loads(json.dumps(answer, ensure_ascii=False).encode(errors="ignore"))  # without halves of an emoji, which cannot be stored
     except (KeyError, IndexError, TypeError) as e:
         raise ValueError("no answer") from e
 

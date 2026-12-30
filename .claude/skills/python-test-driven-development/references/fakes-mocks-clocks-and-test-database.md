@@ -9,6 +9,10 @@ MOCK_ONLY_WHEN_RESULT_LEAVES_PROCESS_EMAIL_PAYMENT — There the call is the beh
 Wrong: use a mock anywhere else. It ties the test to the call order.
 Check: each mock stands for such a call.
 
+OUTSIDE_API_RESPONSE_IN_TEST_COPIED_FROM_REAL_CALL — Record one response, remove personal data, and note its date beside the fixture.
+Wrong: write the response from memory. The test passes on a field name that the real API does not send, and production fails.
+Check: each fake response of an outside service names the call or the API document it came from.
+
 CLOCK_AND_RANDOM_AS_CONSTRUCTOR_PARAMETERS — Pass a fixed clock object in tests.
 Wrong: domain code calls `datetime.now()`. Every test is forced into global patching.
 Check: no domain code calls `datetime.now()` or `random` itself.

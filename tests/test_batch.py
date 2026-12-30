@@ -250,6 +250,26 @@ class DecisionTest(LibraryTest):
         store.delete_file(self.db, one)
         self.assertIsNone(organize.latest_batch(self.db))
 
+    def test_a_copy_in_the_trash_comes_back_after_the_other_was_edited(self):
+        (first,) = self.add("a.txt", text="Invoice, 420 EUR")
+        self.add("b.txt", text="Invoice, 420 EUR")
+        f = store.get(self.db, first)
+        organize.discard(self.db, self.lib, "step", f, self.src / "b.txt", self.src / "a.txt", False)
+        (self.src / "a.txt").write_text("Invoice, 420 EUR, paid")
+        self.read()
+        self.assertEqual(self.status(first), ["trashed"])
+        self.assertEqual(organize.undo(self.db, self.lib)["message"], "1 put back from the Trash")
+        self.assertEqual((self.src / "b.txt").read_text(), "Invoice, 420 EUR")
+        self.assertEqual(self.status(first), ["analyzed"])
+
+    def test_undo_of_setting_aside_takes_the_note_back(self):
+        (plain, poor) = self.add("a.txt", "b.txt")
+        store.update(self.db, poor, issue="low-quality", issue_note="Very blurry")
+        batch.set_aside(self.db, self.lib, [plain, poor])
+        self.assertEqual(store.get(self.db, plain)["issue_note"], "You set it aside")
+        organize.undo(self.db, self.lib)
+        self.assertEqual([store.get(self.db, i)["issue_note"] for i in (plain, poor)], ["", "Very blurry"])
+
 
 class LinuxTrashTest(unittest.TestCase):
     def test_files_go_to_the_home_trash_with_a_note(self):
