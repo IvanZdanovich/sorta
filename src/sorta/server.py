@@ -27,6 +27,7 @@ CHEVRON = UI_DIR / "chevron.svg"
 CSP = ("default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; "
        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 MAX_BODY = 1_048_576
+HUNG_UP = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)  # the browser closed the connection
 EXPIRED = """<!DOCTYPE html>
 <html lang="en">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">
@@ -102,7 +103,9 @@ def clean_changes(f, body, names) -> dict:
     if "title" in body:
         changes["title"] = text(body, "title").strip()[:120]
         if not changes["title"]:
-            raise BadRequest("Title cannot be empty")
+            if f["title"]:
+                raise BadRequest("Title cannot be empty")
+            del changes["title"]  # an item that could not be read has none yet
     if "file_name" in body:
         typed = text(body, "file_name").strip()
         if f["ext"] and typed.lower().endswith("." + f["ext"]):
@@ -134,6 +137,15 @@ def clean_changes(f, body, names) -> dict:
     if f["status"] == "applied" and {"category", "date"} & {k for k in ("date",) if k in changes and changes[k] != f[k]}:
         raise BadRequest("Undo the filing before changing the date")
     return changes
+
+
+class PageServer(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 128  # a page asks for many previews at once, and the usual 5 waiting connections are too few
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], HUNG_UP):
+            super().handle_error(request, client_address)
 
 
 def make_server(library: Path, port=0):
@@ -288,8 +300,8 @@ def make_server(library: Path, port=0):
                 self.reply({"error": str(e)}, 413)
             except (BadRequest, ValueError, ExtractError) as e:
                 self.reply({"error": str(e)}, 400)
-            except BrokenPipeError:
-                pass
+            except HUNG_UP:
+                raise  # nobody is there to read an answer
             except OSError as e:
                 self.reply({"error": str(e)}, 500)
             finally:
@@ -538,8 +550,7 @@ def make_server(library: Path, port=0):
                 return self.reply(to_json(db, store.get(db, f["id"]), detail=True))
             self.reply({"error": "Not found"}, 404)
 
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    server.daemon_threads = True
+    server = PageServer(("127.0.0.1", port), Handler)
     cookie_name = f"sorta_session_{server.server_address[1]}"  # browsers share cookies between ports
     return server, f"http://127.0.0.1:{server.server_address[1]}/?t={token}"
 

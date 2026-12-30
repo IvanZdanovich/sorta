@@ -5,6 +5,7 @@ import io
 import json
 import os
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -21,7 +22,7 @@ from unittest import mock
 from sorta import cli
 from sorta import db as store
 from sorta import extract as extractor
-from sorta import faces, finder, llama, llm, organize, quality, safety, scan, search, server
+from sorta import faces, finder, folder_job, llama, llm, organize, quality, safety, scan, search, server
 from sorta.analyze import analyze, choose_date, cross_check, original_title
 from sorta import groups as grouping
 from sorta import names
@@ -170,6 +171,22 @@ class AnalyzeTest(Base):
             self.assertEqual(analyze(self.db, self.lib / ".sorta", use_llm=False), {"analyzed": 1, "failed": 1})
         found = {f["name"]: (f["status"], f["error"]) for f in self.db.execute("SELECT * FROM files")}
         self.assertEqual(found, {"a.txt": ("error", "This file could not be analyzed: odd content"), "b.txt": ("analyzed", "")})
+
+    def test_a_damaged_file_does_not_ask_to_be_read_again(self):
+        self.put("a.txt")
+        self.put("empty.txt", "")
+        self.ingest()
+        self.assertEqual(folder_job.summary(self.db, self.src)["models"], [llm.model_name()])
+
+    def test_what_was_typed_on_a_failed_item_stays_when_it_is_read(self):
+        self.put("a.txt")
+        self.ingest()
+        self.db.execute("UPDATE files SET status='error', title=''")
+        store.set_tags(self.db, 1, [])
+        organize.edit(self.db, 1, {"title": "Mine", "tags": [("topic", "garden")]})
+        self.ingest()
+        self.assertEqual((self.only()["status"], self.only()["title"]), ("analyzed", "Mine"))
+        self.assertIn(("topic", "garden"), store.get_tags(self.db, 1))
 
 
 class OrganizeTest(Base):
@@ -1340,6 +1357,47 @@ class ServerTest(Base):
         self.assertEqual(self.call(f"/api/quarantined/{issue_item['op_id']}/put-back", {})[1]["undone"], 1)
         self.assertTrue(bad.exists())
         self.assertEqual(self.call("/api/overview")[1]["set_aside"], 0)
+
+    def test_a_failed_item_without_a_title_takes_a_tag(self):
+        self.db.execute("UPDATE files SET status='error', title='' WHERE id=1")
+        self.db.commit()
+        code, body = self.call("/api/files/1", {"title": "", "summary": "", "tags": ["topic:garden"]})
+        self.assertEqual((code, body.get("tags")), (200, ["topic:garden"]))
+        self.db.execute("UPDATE files SET title='Named' WHERE id=1")
+        self.db.commit()
+        self.assertEqual(self.call("/api/files/1", {"title": ""}), (400, {"error": "Title cannot be empty"}))
+
+    def address(self):
+        parts = urllib.parse.urlsplit(self.base)
+        return parts.hostname, parts.port
+
+    def test_a_browser_that_hangs_up_leaves_no_trace_in_the_terminal(self):
+        host, port = self.address()
+        ask = f"GET /app.js HTTP/1.1\r\nHost: {host}:{port}\r\nX-Sorta-Token: {self.token}\r\n\r\n".encode()
+        with contextlib.redirect_stderr(io.StringIO()) as printed:
+            for sent in (ask, ask[:20]) * 15:
+                s = socket.create_connection((host, port))
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # closing resets the connection
+                s.sendall(sent)
+                s.close()
+            time.sleep(0.5)
+        self.assertEqual(printed.getvalue(), "")
+        self.assertEqual(self.call("/api/overview")[0], 200)
+
+    def test_many_requests_at_once_are_all_answered(self):
+        srv, url = server.make_server(self.lib)
+        self.addCleanup(srv.server_close)
+        host, port = srv.server_address[:2]
+        waiting = []
+        for _ in range(60):  # all of them before the first is answered
+            s = socket.create_connection((host, port), timeout=5)
+            self.addCleanup(s.close)
+            waiting.append(s)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        for s in waiting:
+            s.sendall(f"GET /favicon.ico HTTP/1.0\r\nHost: {host}:{port}\r\n\r\n".encode())
+        self.assertEqual({s.recv(12) for s in waiting}, {b"HTTP/1.0 204"})
 
 
 class ExtractSecurityTest(Base):

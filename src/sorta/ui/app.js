@@ -13,7 +13,7 @@ const STATUSES=[
   ["","All items","All items except those in the Trash","Every item Sorta knows, except those in the Trash.","Nothing here yet. Choose a folder under Start."]];
 let status="analyzed",files=[],current=null,seq=0,msgTimer,pane="",drawing=false,dirty=false,poll,pressed=null,writing=0,last={},elsewhere=0,advancing=false,opener=null;
 const PAGE=60,MAX_PAGE=300,narrow=matchMedia("(max-width:1000px)");
-let shown={q:"",total:0,confident:0};  // what the list shows now; the actions above it cover exactly this
+let shown={q:null,total:0,confident:0};  // what the list shows now, null for nothing yet; the actions above it cover exactly this
 const filters=new Set();  // chosen in the Filter list, such as "type:invoice"
 const picked=new Set();let pickedFrom=null,asking=0;  // the ids of the selected items, and the last one clicked
 const items=n=>`${n} item${n===1?"":"s"}`;
@@ -82,20 +82,40 @@ const queue=()=>status==="flagged"?"status:analyzed issue:any":status?"status:"+
 const wantedText=()=>[...filters,$("q").value.trim()].filter(Boolean).join(" ");
 const query=()=>[wantedText(),queue()].filter(Boolean).join(" ");
 
-/** Queue, search and order live in the address, so that a reload keeps them. Built from scratch: the token never gets in. */
+/** Queue, search and order live in the address, so that a reload keeps them. Built from scratch: the token never gets in.
+    Another list is a new step for the Back button of the browser; `listed` is null while no list was remembered. */
+let address="/",listed=null,returning=false;
 function remember(){
+  if(returning)return;
   const p=new URLSearchParams(),queue=pane||status||"all",q=$("q").value.trim(),order=$("order").value;
   if(queue!=="analyzed")p.set("queue",queue);
   if(q)p.set("q",q);
   for(const f of filters)p.append("filter",f);
   if(order!=="relevance")p.set("order",order);
   if(side&&side!=="new-group")p.set("setup",side);
-  history.replaceState(null,"",String(p)?`/?${p}`:"/");
+  address=String(p)?`/?${p}`:"/";
+  history[listed!==null&&listed!==queue?"pushState":"replaceState"](null,"",address);
+  listed=queue;
 }
 /** `append` shows one more page, `keep` reloads as many items as are shown now. */
 async function load({append=false,keep=false}={}){
-  remember();
-  const mine=++seq,order=$("order").value,text=wantedText(),wanted=query(),q=encodeURIComponent(wanted);
+  remember();setButtons();
+  const mine=++seq,other=shown.q!==query();
+  // The items of another list must not stay under the new title, nor its buttons.
+  const slow=other?setTimeout(()=>{if(mine===seq)noList("Loading…")},150):0;
+  try{await fetchList(mine,append,keep)}
+  catch(e){
+    if(mine!==seq)return;
+    if(other)noList("This list could not be loaded.",el("button",{type:"button",textContent:"Try again",hint:"Load this list again",onclick:guard(()=>refresh(false))}));
+    throw e;
+  }finally{clearTimeout(slow)}
+}
+function noList(text,...more){
+  files=[];elsewhere=0;shown={q:null,total:0,confident:0};picked.clear();$("more").hidden=true;drawPicked();
+  $("grid").replaceChildren(el("p",{className:"dim",textContent:text}),...more);
+}
+async function fetchList(mine,append,keep){
+  const order=$("order").value,text=wantedText(),wanted=query(),q=encodeURIComponent(wanted);
   const want=append?files.length+PAGE:keep?Math.max(PAGE,files.length):PAGE;
   let got=append?files:[],total,sure=0,more=0;
   do{
@@ -182,7 +202,8 @@ async function overview(){
   last=o;drawView();
 }
 function setButtons(){
-  const off={apply:status!=="approved"||!shown.total,undo:!last.undoable,confident:!shown.confident};
+  const other=shown.q!==query();  // the list on its way is not the one shown
+  const off={apply:other||status!=="approved"||!shown.total,undo:!last.undoable,confident:other||!shown.confident};
   for(const id in off)$(id).disabled=off[id]||held.has(id);
   $("undo").textContent=last.undo_work?`Undo ${last.undo_work}`:"Undo";
 }
@@ -340,9 +361,9 @@ function detail(){
   const source={content:"from the text",metadata:f.kind==="video"?"from the video":"from the photo",filename:"from the file name",modified:"from the file's change date",user:"set by you"}[f.date_source]||"not known yet";
   const facts=Object.entries(f.meta).map(([k,v])=>`${k}: ${v}`).join(", ");
   const ready=["analyzed","approved","skipped"].includes(f.status);
-  const decisions=el("div",{className:"row decisions"},ready&&f.status!=="approved"?el("button",{type:"button",id:"approve",className:"main",textContent:"Approve",hint:"Save your edits and mark it as ready for the library. No file moves yet. Shortcut: A",onclick:()=>decide("approved")}):null,
-      f.status==="approved"?el("button",{type:"button",id:"unapprove",textContent:"Back to review",hint:"Save your edits and take the approval back",onclick:()=>decide("analyzed")}):null,
-      ready&&f.status!=="skipped"?el("button",{type:"button",id:"skip",textContent:"Skip",hint:"Save your edits and leave the file where it is. Shortcut: S",onclick:()=>decide("skipped")}):null,
+  const decisions=el("div",{className:"row decisions"},ready&&f.status!=="approved"?el("button",{type:"button",id:"approve",className:"main",textContent:"Approve",hint:"Save your edits and mark it as ready for the library. No file moves yet. Shortcut: A",onclick:press("approved"),ariaDisabled:resting?"true":null}):null,
+      f.status==="approved"?el("button",{type:"button",id:"unapprove",textContent:"Back to review",hint:"Save your edits and take the approval back",onclick:press("analyzed"),ariaDisabled:resting?"true":null}):null,
+      ready&&f.status!=="skipped"?el("button",{type:"button",id:"skip",textContent:"Skip",hint:"Save your edits and leave the file where it is. Shortcut: S",onclick:press("skipped"),ariaDisabled:resting?"true":null}):null,
       el("button",{type:"button",textContent:"Save",hint:filed?"Save your edits. A new group moves the file to that folder":"Save your edits without approving",onclick:guard(async()=>{await save({});say("Saved")})}),
       f.kind==="folder"&&!filed?el("button",{type:"button",textContent:"Split into files",hint:"List each file in this folder as its own item. The files stay where they are",onclick:guard(async()=>{if(!canLeave())return;const r=await api(`/api/files/${f.id}/split`,{});current=null;detail();await refresh();say(`Split folder into ${r.new+r.duplicate+r.unchanged} files`)})}):null,
       f.paths.length?el("button",{type:"button",id:"trash",className:"danger",textContent:f.paths.length>1?"Originals to Trash…":"Original to Trash…",hint:"First shows the file, and whether the library has a copy",onclick:()=>trashSheet({ids:[f.id]})}):null,
@@ -388,6 +409,13 @@ const decide=guard(async s=>{
   if(next){await show(next.id);if(at)$(at)?.focus({preventScroll:true});if(!document.body.classList.contains("reading"))cardOf(next.id)?.scrollIntoView({block:"nearest"})}
   else if(!stays){current=null;detail()}
 });
+/** After a decision the next item takes the same place, so its buttons rest a moment: a double click must not decide about it unseen. */
+let resting=false;
+const press=s=>async()=>{
+  if(resting)return;
+  resting=true;
+  try{await decide(s)}finally{setTimeout(()=>{resting=false;for(const b of document.querySelectorAll("#detail [aria-disabled=true]"))b.removeAttribute("aria-disabled")},500)}
+};
 const step=guard(async d=>{const i=files.findIndex(f=>f.id===current?.id),n=files[i<0?0:i+d];if(!n)return;
   await show(n.id);
   const card=cardOf(current?.id);if(cards().includes(document.activeElement))card?.focus({preventScroll:true});
@@ -520,8 +548,13 @@ function openRuleFor(f){
   wish.rule={when:f.tags.filter(t=>/^(type|org):/.test(t)).join(" "),name:"",folder:"",at:-1};
   return openWorkflows().then(()=>{$("rule-when")?.scrollIntoView({block:"center"});$(wish.rule.when?"rule-folder":"rule-when")?.focus({preventScroll:true})});
 }
+/** In a narrow window the menu lies above the list, so it closes once a list was chosen. */
+function setMenu(open){
+  if(!open&&narrow.matches&&$("nav").contains(document.activeElement))$("nav-toggle").focus({preventScroll:true});
+  $("nav").classList.toggle("open",open);$("nav-toggle").setAttribute("aria-expanded",String(open));
+}
 function showPeople(name){
-  closeSide(false);
+  closeSide(false);setMenu(false);
   const other=!!name&&pane!==name;
   pane=name||"";$("people").hidden=!pane;$("grid").hidden=$("view").hidden=$("bar").hidden=!!pane;if(pane)$("chips").hidden=true;
   if(other&&current&&!edited())current=null;  // the details of an item from another list would only confuse here
@@ -1038,7 +1071,7 @@ document.querySelectorAll("[data-hint]").forEach(n=>describe(n,n.dataset.hint));
 
 let typing;$("q").oninput=()=>{showPeople(false);clearTimeout(typing);typing=setTimeout(guard(()=>refresh(false)),200)};
 $("order").onchange=guard(()=>load());$("more").onclick=guard(()=>load({append:true}));
-$("nav-toggle").onclick=()=>{const open=$("nav").classList.toggle("open");$("nav-toggle").setAttribute("aria-expanded",String(open))};
+$("nav-toggle").onclick=()=>setMenu(!$("nav").classList.contains("open"));
 /** Show how far the filing is: until `work` ends, or without it until the server says that nothing runs. */
 async function followFiling(work){
   let ended=false;work?.then(()=>ended=true,()=>ended=true);
@@ -1096,20 +1129,33 @@ $("apply-mode").onchange=drawView;
 $("next").lastElementChild.onclick=guard(async()=>{if(!canLeave())return;status="approved";await refresh(false)});
 $("apply").onclick=batch("apply","/api/apply",()=>$("apply-mode").value==="move"?"Moving":"Copying",(r,b)=>`${r.applied} ${b.move?"moved":"copied"} into the library`,()=>({move:$("apply-mode").value==="move",q:shown.q}));
 $("undo").onclick=batch("undo","/api/undo","Undoing",r=>r.message,()=>({batch:last.undo_batch}));
-guard(async()=>{
+/** Show what the address says: when the page opens, and after Back or Forward in the browser. */
+async function place(first){
   const start=new URLSearchParams(location.search),queue=start.get("queue"),order=start.get("order");
   const panes={start:openStart,quarantined:openQuarantined},sides={people:openPeople,groups:openGroups,names:openNames,workflows:openWorkflows},setup=start.get("setup")||queue;
-  $("q").value=start.get("q")||"";
+  $("q").value=start.get("q")||"";filters.clear();
   for(const f of start.getAll("filter"))if(Object.hasOwn(FACETS,f.split(":")[0]))filters.add(f);
-  if([...$("order").options].some(o=>o.value===order))$("order").value=order;
+  $("order").value=[...$("order").options].some(o=>o.value===order)?order:"relevance";
   const beside=async()=>{if(Object.hasOwn(sides,setup))await sides[setup]()};
   if(Object.hasOwn(panes,queue)){await panes[queue]();return beside()}
-  if(queue==="all")status="";else if(STATUSES.some(([key])=>key&&key===queue))status=queue;
-  if(!queue&&!wantedText()){  // with nothing to decide on, the work begins with a folder
+  status=queue==="all"?"":STATUSES.some(([key])=>key&&key===queue)?queue:"analyzed";
+  if(pane)showPeople(false);
+  if(first&&!queue&&!wantedText()){  // with nothing to decide on, the work begins with a folder
     const {counts}=await api("/api/overview");
     if(!counts.analyzed&&!counts.approved)return openStart();
   }
   await refresh(false);await beside();
-})();
+}
+addEventListener("popstate",guard(async()=>{
+  const reading=document.body.classList.contains("reading"),stay=!canLeave();
+  if(stay||reading){  // Back first closes the details that cover the list
+    history.pushState(null,"",address);
+    if(!stay)closeDetails();
+    return;
+  }
+  returning=true;try{if($("plan").open)$("plan").close();closeSide(false)}finally{returning=false}
+  listed=null;await place(false);
+}));
+guard(place)(true);
 guard(followReading)();
 guard(followFiling)();  // the page may have been reloaded while filing went on

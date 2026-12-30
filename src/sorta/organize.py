@@ -713,7 +713,7 @@ def _reverse(db, library: Path, op) -> str:
     if op["action"] in ("copy", "move"):
         store.update(db, f["id"], status=_status_before(op), library_path=None)
     elif op["action"] in ("issue", "duplicate") and f["status"] == "quarantined":
-        store.update(db, f["id"], status=_status_before(op))
+        store.update(db, f["id"], status=_status_before(op), issue_note=f["issue_note"] if f["issue"] else "")
     elif op["action"] == "trash":
         safety.left_trash(dst)
         if f["status"] == "trashed":

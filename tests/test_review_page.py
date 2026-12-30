@@ -247,6 +247,23 @@ class LostWorkTest(PageTest):
         page.keyboard.up("j")
         self.expect_title("Invoice 004")
 
+    def test_a_double_click_on_approve_decides_about_one_item(self):
+        self.add(4)
+        page = self.open()
+        self.select("Invoice 000")
+        box = page.locator("#approve").bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        page.mouse.click(x, y)
+        page.wait_for_timeout(300)
+        page.mouse.click(x, y)
+        page.wait_for_timeout(700)
+        self.assertEqual(self.count("approved"), 1)
+        self.expect_title("Invoice 001")
+        self.assertEqual(page.evaluate("document.activeElement.id"), "approve")
+        page.mouse.click(x, y)  # a deliberate second approval still works
+        self.expect_title("Invoice 002")
+        self.assertEqual(self.count("approved"), 2)
+
 
 class NavigationTest(PageTest):
     def focused(self):
@@ -419,6 +436,83 @@ class NavigationTest(PageTest):
         self.list_pane("Start")
         page.wait_for_selector("#people h3")
         fits("Start")
+
+    def test_a_list_that_waits_or_fails_never_shows_the_items_of_the_one_before(self):
+        self.add(2)
+        self.add(1, "Letter", status="approved")
+        page = self.open()
+        self.expect_shown(2)
+        waiting = []
+        page.route(re.compile(r"/api/files\?.*approved"), waiting.append)
+        page.locator("#nav button", has_text="Approved").click()
+        self.expect_text("#grid", "Loading")
+        self.expect_shown(0)
+        self.assertFalse(page.locator("#apply").is_visible())
+        waiting.pop().fulfill(status=500, json={"error": "The disk is full"})
+        self.expect_text("#grid", "This list could not be loaded")
+        self.expect_text("#msg", "The disk is full")
+        self.expect_shown(0)
+        self.assertFalse(page.locator("#apply").is_visible())
+        page.unroute_all()
+        self.button("Try again").click()
+        self.expect_text(".card", "Letter 000")
+        self.button("Copy 1 item to library").wait_for()
+
+    def test_the_menu_closes_after_a_list_was_chosen_in_a_narrow_window(self):
+        self.add(1)
+        self.add(1, "Letter", status="approved")
+        page = self.open(NARROW)
+        for name, text in (("Approved", "Letter 000"), ("All items", "Invoice 000")):
+            page.locator("#nav-toggle").click()
+            page.locator("#nav button", has_text=name).click()
+            self.expect_text("#grid", text)
+            self.assertFalse(page.locator("#nav").is_visible())
+            self.assertEqual(page.locator("#nav-toggle").get_attribute("aria-expanded"), "false")
+            self.assertEqual(page.evaluate("document.activeElement.id"), "nav-toggle")
+
+    def test_the_back_button_of_the_browser_returns_to_the_list_before(self):
+        self.add(2)
+        self.add(1, "Letter", status="approved")
+        page = self.open()
+        page.locator("#q").fill("invoice")
+        self.expect_text("#view-text", "only the items you see here")
+        self.list("Approved")
+        self.list_pane("Start")
+        self.expect_text("#people", "1. Choose a folder")
+        page.go_back()
+        self.expect_text("#view-title", "Approved")
+        page.go_back()
+        self.expect_text("#view-title", "To review")
+        self.expect_shown(2)
+        self.assertEqual(page.locator("#q").input_value(), "invoice")
+        page.go_forward()
+        self.expect_text("#view-title", "Approved")
+        page.go_back()
+        self.select("Invoice 000")
+        page.locator("#f-title").fill("My own title")
+        page.once("dialog", lambda d: d.dismiss())
+        page.evaluate("history.forward()")
+        page.wait_for_timeout(400)
+        self.expect_title("My own title")  # unsaved text stays, and so does its list
+        self.expect_text("#view-title", "To review")
+        self.assertNotIn("approved", page.url)
+        page.locator("#f-title").fill("Invoice 000")
+        self.answer(accept=True)
+        self.list("Approved")
+
+    def test_back_in_a_narrow_window_first_closes_the_details(self):
+        self.add(1)
+        self.add(1, "Letter", status="approved")
+        page = self.open(NARROW)
+        page.locator("#nav-toggle").click()
+        page.locator("#nav button", has_text="Approved").click()
+        self.select("Letter 000")
+        page.go_back()
+        page.locator("#detail").wait_for(state="hidden")
+        self.expect_text("#view-title", "Approved")
+        page.go_back()
+        self.expect_text("#view-title", "To review")
+        self.expect_text("#grid", "Invoice 000")
 
 
 class CombinedFilterTest(PageTest):

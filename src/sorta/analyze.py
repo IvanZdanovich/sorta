@@ -292,7 +292,7 @@ def analyze_one(db, f, state: Path, helper: MediaHelper, use_llm=True, engine=No
         ex, note = Extracted(), str(e)  # still file it by name and date, flagged as low confidence
         if isinstance(e, DamagedError):
             issue, issue_note = "damaged", note
-    analyzer = "rules"
+    analyzer = "" if note else "rules"  # reading a damaged file again would not help
     answer = fallback(dominant_kind, ex, f["name"])
     groups = Groups(db)
     allowed = groups.choices(dominant_kind)
@@ -323,6 +323,10 @@ def analyze_one(db, f, state: Path, helper: MediaHelper, use_llm=True, engine=No
         tags = [("type", "folder"), *[t for t in tags if t != ("type", "folder")]]
     keywords = " ".join([*map(str, answer.get("keywords", [])), *(x.replace("_", " ") for x in ex.labels)])
     title = str(answer["title"]).strip()
+    typed = f["status"] == "error" and f["edited"]  # by the user, while the file could not be read
+    if typed:
+        title = f["title"] or title
+        tags += store.get_tags(db, f["id"])
     if not issue and f["kind"] != "folder":
         issue_note = quality.low_quality(f["kind"], answer["category"], ex.meta, groups.is_document(answer["category"]))
         issue = "low-quality" if issue_note else ""
