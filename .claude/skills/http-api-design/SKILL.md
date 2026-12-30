@@ -14,6 +14,14 @@ PUT_REPLACES_DELETE_REMOVES_POST_HAS_IDEMPOTENCY_KEY — RFC 9110 lets clients r
 Wrong: a POST without a key is retried. It creates a duplicate.
 Check: the same POST sent twice creates one record.
 
+IDEMPOTENCY_KEY_ROW_INSERTED_UNDER_UNIQUE_KEY_BEFORE_WORK — Scope the key to the caller; the insert that fails tells the second request that the first exists.
+Wrong: search for the key, then do the work. Two retries that arrive together both find nothing, and both create the record.
+Check: a test sends the same POST twice at the same time and finds one record.
+
+REUSED_KEY_OTHER_BODY_422_FIRST_STILL_RUNNING_409 — Store a hash of the body beside the key; the IETF `Idempotency-Key` draft names both codes.
+Wrong: replay the stored response for any body. A client that reuses a key by mistake is told that its new order succeeded.
+Check: tests cover the same key with another body, and with a first request still running.
+
 ERROR_AS_PROBLEM_JSON_WITH_REAL_STATUS — RFC 9457's `application/problem+json` has `type`, `title`, `status`, `detail`, and `instance`; clients ignore unknown members.
 Wrong: return 200 with an `error` field. You defeat retries, caches, and monitoring that read the status.
 Check: every error response uses `application/problem+json` and a non-2xx status.

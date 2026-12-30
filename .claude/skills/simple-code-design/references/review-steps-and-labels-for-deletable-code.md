@@ -12,6 +12,10 @@ REVIEW_STARTS_AT_FRAMEWORK_ENGINE_MANAGER_BASE — Start too at platforms, and a
 Wrong: rely on size and complexity limits. It passes them, because each small piece looks simple alone.
 Check: each such name was judged.
 
+YAGNI_COMMENT_REPORTED_ONLY_IF_LIMIT_REACHED_OR_UNNAMED — A `yagni:` comment with a limit and an upgrade path records a decision; list them with `git grep -n "yagni:"`.
+Wrong: report each marked shortcut as a defect. The author decided it already, and the one that has outgrown its limit is lost among them.
+Check: each reported shortcut has passed its limit today, or its comment names no limit or no upgrade path.
+
 FINDING_ONE_LINE_L_LABEL_WHAT_REPLACEMENT — Write `L<line>: <label> <what>. <replacement>.`, or `<file>:L<line>: ...` across files.
 Wrong: write findings in prose. They become an essay about the code.
 Check: each finding is one line.

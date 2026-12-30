@@ -8,6 +8,12 @@ description: Use when reviewing the usability of a screen, flow, or feature in a
 Produce a usability review whose every problem names a heuristic, a severity, and the step where a user meets it, with the problems a review cannot settle marked for user testing.
 When entries conflict or none applies, choose the problem a real user meets on the main task over a stylistic preference.
 
+# References
+
+| Situation                                                   | File                                                         |
+| ----------------------------------------------------------- | ------------------------------------------------------------ |
+| Choosing test values for names, counts, lists, and cut text | `references/worst-case-names-counts-lists-and-truncation.md` |
+
 # Reasoning Principles
 
 PROBLEM_NAMES_ONE_NIELSEN_HEURISTIC_AND_USER_IMPACT — Use one of Nielsen's ten, such as visibility of system status; a violation is not automatically a problem.

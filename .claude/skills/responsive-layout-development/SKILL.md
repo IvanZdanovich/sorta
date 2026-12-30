@@ -1,12 +1,18 @@
 ---
 name: responsive-layout-development
-description: Use when writing or fixing CSS or Tailwind layout for a web app - pages or components that must work from phone to desktop, sidebars and grids, full-height sections, fluid typography, or overflow bugs. Not for shared components; use react-design-system-development.
+description: Use when writing or fixing CSS or Tailwind layout for a web app - pages or components that must work from phone to desktop, sidebars and grids, full-height sections, fluid typography, overflow bugs, or a page that feels wrong when tapped on a phone. Not for shared components; use react-design-system-development.
 ---
 
 # Intent
 
 Produce layouts that reflow at 320 CSS pixels without horizontal scrolling, adapt components to their container, and keep text resizable by the user.
 When entries conflict or none applies, choose the layout that lets content set its own size over one with fixed widths.
+
+# References
+
+| Situation                                                           | File                                                          |
+| ------------------------------------------------------------------- | ------------------------------------------------------------- |
+| Taps, the on-screen keyboard, or browser bars feel wrong on a phone | `references/phone-tap-highlight-keyboard-and-browser-bars.md` |
 
 # Reasoning Principles
 
@@ -62,6 +68,14 @@ Check: both parts are present wherever a bar is fixed.
 HOVER_EFFECTS_BEHIND_HOVER_HOVER_POINTER_FINE — Use `@media (hover: hover) and (pointer: fine)`, and keep every hover action reachable by tap.
 Wrong: leave hover ungated. The first tap on touch screens often triggers it and leaves it stuck. Menus that open only on hover cannot be opened at all.
 Check: each menu opens by tap on a touch screen.
+
+OVERSCROLL_BEHAVIOR_CONTAIN_ON_MODAL_AND_DRAWER — It stops a scroll that reaches the end of the panel from moving the page behind it.
+Wrong: keep the default. In a Chromium 160 probe, scrolling on past the end of a fixed panel moved the page 900 pixels, against 0 with `contain`.
+Check: scrolling to the end of an open panel leaves the page behind it in place.
+
+TOUCH_ACTION_LEAVES_DRAG_DIRECTION_TO_YOUR_CODE — Set `pan-y` on a sideways carousel and `none` on a drawing area, so the browser does not scroll instead.
+Wrong: handle only pointer events and test with a mouse. On a phone the browser starts to scroll, sends `pointercancel`, and the drag stops.
+Check: a drag on a real phone, or with touch input emulated, runs to its end without `pointercancel`.
 
 VISUAL_TEST_VIEWPORT_AT_320_PIXELS — It equals 1280 pixels at 400% zoom, so zoomed desktop users hit the same layout.
 Wrong: test at 375 pixels only. A page that fails WCAG 1.4.10 at 400% zoom still looks fine.

@@ -67,6 +67,10 @@ Wrong: check only in middleware. It can be bypassed.
 Check: the route refuses with the middleware off.
 Why: in Next.js, CVE-2025-29927 let one request header skip middleware, fixed in 14.2.25 and 15.2.3.
 
+NEXTJS_SERVER_ACTION_CHECKS_USER_AND_OWNER_INSIDE — The Next.js docs say each `"use server"` function can be reached by a direct POST request.
+Wrong: rely on the login redirect of the page that shows the button. That redirect only decides what is drawn, so a direct call still runs.
+Check: each Server Action reads the session and checks the object's owner before it changes data.
+
 RESPONSE_MODEL_DECLARED_AND_WHOLE_BODY_ASSERTED — Do it on every route that returns user data.
 Wrong: return the stored dict, as one FastAPI route did. Fields leak, and a status assertion still passes.
 Check: every route returning user data declares a response model and its test asserts the whole body.

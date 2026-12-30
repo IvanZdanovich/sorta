@@ -29,6 +29,14 @@ ONE_END_TO_END_TEST_PER_MAIN_PATH_OVER_WIRING_UNIT_TESTS — It catches parts th
 Wrong: write many unit tests of the wiring, or one end-to-end test per option. The units pass while the parts do not fit.
 Check: each main path has one end-to-end test.
 
+EXPECTED_VALUE_IS_LITERAL_NOT_COMPUTED_BY_TESTED_CODE — Write it by hand, or take it from a checked example.
+Wrong: `expected = build_query(tag)`, then assert that `build_query(tag)` equals it. Both sides share the bug, so the test always passes.
+Check: no expected value comes from the tested function or a helper it uses.
+
+SCRIPT_OR_CONFIG_TESTED_BY_ITS_EFFECT_NOT_ITS_TEXT — Run it on a small input, and assert its output, files, or exit code.
+Wrong: assert that the script contains a certain line. The line is there, and the script still fails when it runs.
+Check: no test searches the source text of a script or config for the behaviour it should have.
+
 DELETE_TEST_THAT_RESTATES_CODE — It asserts that a constant equals itself or that a mock was called, so it cannot tell right from wrong.
 Wrong: keep it. It fails on every change.
 Check: no new test asserts only what the code it tests states literally.
@@ -36,6 +44,10 @@ Check: no new test asserts only what the code it tests states literally.
 FLAKY_TEST_FIXED_OR_DELETED_AT_ONCE — A flaky test fails at random; if you delete it, note the gap.
 Wrong: leave it. Everyone learns to rerun until green, which hides the real failures too.
 Check: no test is retried or skipped as flaky without a fix or a noted gap.
+
+TEST_WAITS_FOR_CONDITION_WITH_TIMEOUT_NOT_FIXED_SLEEP — Check the state again on each try until it holds or the time runs out.
+Wrong: `sleep(500)` before the assertion. It fails on a busy CI machine and wastes time on a fast one.
+Check: each fixed wait left in a test has a comment that says which known interval it covers.
 
 # Output Shape
 
