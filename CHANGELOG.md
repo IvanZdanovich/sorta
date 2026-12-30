@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 - 2026-12-30
 
 - **Undo works after a renamed file was edited** and its folder read again. Before, it failed every time.
 - **Files set aside stay listed**, also after the file that was kept has been edited and read again. The same goes for files in the Trash.

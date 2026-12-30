@@ -9,7 +9,7 @@ Needs Python 3.11+ and [llama.cpp](https://github.com/ggml-org/llama.cpp). On ma
 
 ```sh
 brew install llama.cpp                # on Linux, see the llama.cpp page
-git clone --branch v0.3.0 https://github.com/IvanZdanovich/sorta.git && cd sorta
+git clone --branch v0.4.0 https://github.com/IvanZdanovich/sorta.git && cd sorta
 uv tool install .
 sorta ai --download                   # the model, Gemma 4 E4B, 5.2 GB
 sorta doctor
