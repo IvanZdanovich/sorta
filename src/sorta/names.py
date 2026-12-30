@@ -143,9 +143,10 @@ def folder(db, f, is_document: bool, pattern: str) -> str:
 
 def stem(db, f, is_document: bool, pattern: str, code: str = "") -> str:
     """The name without extension. Parts with nothing to say are left out. `code` goes in front of the type at the end."""
-    from .organize import safe_name
+    from .organize import MAX_NAME, cut, safe_name
     if f["custom_name"]:
-        return safe_name(f["custom_name"] + (f"_{code}" if code else ""))
+        end = f"_{code}" if code else ""
+        return safe_name(cut(f["custom_name"], MAX_NAME - len(end)) + end)
     known = values(db, f, is_document)
     fill = _fill(known)
     last = LAST_IS_TYPE.search(pattern)
@@ -153,9 +154,11 @@ def stem(db, f, is_document: bool, pattern: str, code: str = "") -> str:
     head = PART.sub(fill, head)
     if not re.search(r"[^\W\d_]", head) and not re.search(r"[{|](?:unique|original)[|}]", pattern):  # a date and a type would say too little
         head += f"_{known['title'] or known['unique']}"
-    if code and code not in head:
-        head += f"_{code}"
-    return safe_name(re.sub(r"([_\- ])[_\- ]*(?=[_\- ])", "", head + PART.sub(fill, tail)).strip("_- "))
+    end = PART.sub(fill, tail)
+    short = cut(head, MAX_NAME - len(end.encode()))  # a long title gives way, never the code or the type
+    if code and code not in short:
+        short = cut(head, MAX_NAME - len(f"_{code}{end}".encode())) + f"_{code}"
+    return safe_name(re.sub(r"([_\- ])[_\- ]*(?=[_\- ])", "", short + end).strip("_- "))
 
 
 def candidates(db, f, is_document: bool, pattern: str):

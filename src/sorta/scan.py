@@ -71,7 +71,7 @@ def walk(root: Path, exclude: Path, auto_folders: bool = True, as_folders: bool 
     if root.is_file():
         yield ("file", root)
         return
-    if auto_folders and (root / ".sorta-keep").exists():
+    if auto_folders and (root / ".sorta-keep").exists() and not exclude.is_relative_to(root):
         yield ("folder", root)
         return
     for folder, dirs, names in os.walk(root):
@@ -83,7 +83,9 @@ def walk(root: Path, exclude: Path, auto_folders: bool = True, as_folders: bool 
             sub = here / d
             if sub.resolve() == exclude:
                 continue
-            if (as_folders and here == root) or (auto_folders and is_folder_unit(sub)):
+            if exclude.is_relative_to(sub.resolve()):  # the library is in there, and must not become part of an item
+                kept_dirs.append(d)
+            elif (as_folders and here == root) or (auto_folders and is_folder_unit(sub)):
                 yield ("folder", sub)
             else:
                 kept_dirs.append(d)
@@ -141,6 +143,24 @@ def scan(db, roots, library: Path, report=lambda msg: None, auto_folders: bool =
     return counts
 
 
+def _replaced(db, path: Path, old_id: int, new_id: int):
+    """The content at a path is new. Drop the old item, unless undo or the list of files set aside still needs it."""
+    here = str(path)
+    while op := db.execute("SELECT id, src FROM ops WHERE action='rename' AND undone=0 AND file_id=? AND dst=?", (old_id, here)).fetchone():
+        db.execute("UPDATE ops SET file_id=? WHERE id=?", (new_id, op["id"]))  # its new names belong to the file at this path
+        here = op["src"]
+    old = store.get(db, old_id)
+    if old["library_path"] or old["status"] in ("quarantined", "trashed") or db.execute("SELECT 1 FROM paths WHERE file_id=?", (old_id,)).fetchone():
+        return
+    elsewhere = {r[0] for r in db.execute("SELECT action FROM ops WHERE file_id=? AND undone=0", (old_id,))}
+    if elsewhere & {"issue", "duplicate"}:
+        store.update(db, old_id, status="quarantined")
+    elif "trash" in elsewhere:
+        store.update(db, old_id, status="trashed")
+    else:
+        store.delete_file(db, old_id)
+
+
 def _register_folder(db, folder: Path) -> str:
     from .safety import folder_manifest
 
@@ -180,10 +200,7 @@ def _register_folder(db, folder: Path) -> str:
     if known and known["file_id"] == file_id:
         return "unchanged"
     if known:
-        old = store.get(db, known["file_id"])
-        others = db.execute("SELECT 1 FROM paths WHERE file_id=?", (old["id"],)).fetchone()
-        if not others and not old["library_path"] and old["status"] not in ("quarantined", "trashed"):
-            store.delete_file(db, old["id"])
+        _replaced(db, folder, known["file_id"], file_id)
     return result
 
 
@@ -212,9 +229,6 @@ def _register(db, path: Path) -> str:
                (str(path), file_id, st.st_size, st.st_mtime))
     if known and known["file_id"] == file_id:
         return "unchanged"
-    if known:  # content at this path changed: drop the old version if nothing else refers to it
-        old = store.get(db, known["file_id"])
-        others = db.execute("SELECT 1 FROM paths WHERE file_id=?", (old["id"],)).fetchone()
-        if not others and not old["library_path"] and old["status"] not in ("quarantined", "trashed"):
-            store.delete_file(db, old["id"])
+    if known:
+        _replaced(db, path, known["file_id"], file_id)
     return result

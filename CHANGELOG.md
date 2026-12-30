@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Undo works after a renamed file was edited** and its folder read again. Before, it failed every time.
+- **Files set aside stay listed**, also after the file that was kept has been edited and read again. The same goes for files in the Trash.
+- **Undo goes on past a copy that has to stay** in the library, because it was edited or its original is gone. It says so once.
+- **One odd file no longer stops the reading of a folder.** It is listed under Failed, and the others are read.
+- **Long names in other alphabets**, such as Cyrillic, keep their type at the end, and equal ones are kept apart by a code.
+- A folder that holds the Sorta library is never treated as one item.
+
 ## 0.3.0 - 2026-12-30
 
 - **Your own rules**: files that a search finds get the name and the folder you choose, such as `Flat/{yyyy}`.

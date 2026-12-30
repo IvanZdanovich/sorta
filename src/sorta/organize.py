@@ -21,6 +21,7 @@ TO_REVIEW = "_To Review"
 LAYOUTS = ("category", "year", "month", "type", "person", "place")
 DEFAULT_LAYOUT = "category"
 ISSUE_FOLDERS = {"damaged": "Damaged", "low-quality": "Low Quality", "similar": "Similar Photos"}
+MAX_NAME = 150  # bytes, so that a code, a number and the extension still fit
 CLEAN = ("duplicate", *ISSUE_FOLDERS, "same-name")
 COPY_MARK = re.compile(r"[\s_-]*(?:\(\d+\)|(?<![^\W_])(?:copy|kopia|kopie)(?:\s*\(?\d+\)?)?)$", re.I)  # "scan copy 2", "scan (1)"
 
@@ -82,9 +83,12 @@ def safe_name(text: str) -> str:
     text = unicodedata.normalize("NFC", text)
     text = "".join(" " if c in '/\\:*?"<>|' or unicodedata.category(c).startswith("C") else c for c in text)
     text = re.sub(r"\s+", " ", text).strip(" .")
-    while len(text.encode()) > 150:
-        text = text[:-1]
-    return text.strip(" .") or "Untitled"
+    return cut(text, MAX_NAME).strip(" .") or "Untitled"
+
+
+def cut(text: str, size: int) -> str:
+    """The beginning of a text, in at most `size` bytes."""
+    return text.encode()[:max(size, 0)].decode(errors="ignore")
 
 
 def target_for(db, f, groups: Groups, rules: Rules | None = None) -> Path:
@@ -656,7 +660,7 @@ def _reverse(db, library: Path, op) -> str:
         kind = "rename"  # same group before and after, so only the name changed
     src, dst = Path(op["src"]), Path(op["dst"])
     f = store.get(db, op["file_id"])
-    is_folder = _is_folder(f)
+    is_folder = _is_folder(f) if f else dst.is_dir()  # earlier versions could delete the item while its files were elsewhere
     if op["action"] == "trash":
         try:
             os.stat(dst)
@@ -673,10 +677,12 @@ def _reverse(db, library: Path, op) -> str:
             raise OSError(f"No longer there, probably removed by hand: {dst}")
         kind = kind if kind == "trash" else "gone"  # back from the Trash by hand
     elif op["action"] == "copy":
-        if _digest_item(dst, is_folder) != f["sha256"]:
-            raise OSError(f"Left in the library because it was edited: {dst}")
-        if not (_exists_item(src, is_folder) and _digest_item(src, is_folder) == f["sha256"]):
-            raise OSError(f"Left in the library because the original is missing or changed: {src}")
+        why = ("it was edited: " + str(dst) if _digest_item(dst, is_folder) != f["sha256"] else
+               "" if _exists_item(src, is_folder) and _digest_item(src, is_folder) == f["sha256"] else f"the original is missing or changed: {src}")
+        if why:  # it may be the only good copy, so it stays for good, and undo goes on to earlier steps
+            db.execute("UPDATE ops SET undone=2 WHERE id=?", (op["id"],))
+            db.commit()
+            raise OSError(f"Left in the library because {why}")
         undone_dst = library / VERIFY / "Undone Copies" / dst.name
         if is_folder:
             safety.move_folder(dst, undone_dst, f["sha256"], store.get_folder_entries(db, f["id"]))
@@ -692,6 +698,11 @@ def _reverse(db, library: Path, op) -> str:
         else:
             safety.move(dst, src, sha256(dst), exact=True)
     db.execute("UPDATE ops SET undone=1 WHERE id=?", (op["id"],))
+    if f is None:
+        db.execute("UPDATE OR REPLACE paths SET path=? WHERE path=?", (str(src), str(dst)))  # it may have been read again under its new name
+        db.commit()
+        _tidy(dst.parent, library)
+        return kind
     if op["action"] == "rename":
         _forget_path(db, dst)
     # An edited file has new content, so leave it for the next scan to pick up.
@@ -701,7 +712,7 @@ def _reverse(db, library: Path, op) -> str:
         _remember_path(db, src, f["id"])
     if op["action"] in ("copy", "move"):
         store.update(db, f["id"], status=_status_before(op), library_path=None)
-    elif op["action"] == "issue" and f["status"] == "quarantined":
+    elif op["action"] in ("issue", "duplicate") and f["status"] == "quarantined":
         store.update(db, f["id"], status=_status_before(op))
     elif op["action"] == "trash":
         safety.left_trash(dst)
@@ -755,7 +766,7 @@ def _reverse_all(db, library, ops) -> dict:
             db.rollback()
             result["errors"].append((Path(op["dst"]).name, str(e)))
     write_list(db, library)
-    if len(kinds) > 1:
+    if any(op["action"] != "edit" for op in ops):
         result["undone"] -= kinds.pop("edit", 0)  # it belonged to the rest, such as the approval before a copy
     done = [words[kinds[kind] > 1].format(kinds[kind]) for kind, words in UNDONE.items() if kinds[kind]]
     result["message"] = ". ".join(done) or ("Nothing was undone" if ops else "Nothing to undo")
