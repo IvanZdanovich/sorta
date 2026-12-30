@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -185,11 +186,11 @@ def proposals(db, library: Path, folder: Path, task: str) -> list[dict]:
             f, target = item["file"], item["target"]
             whole = f["kind"] == "folder"
             found.append(row(f, f["id"], f["name"], folder=str(target.parent), name=target.name if whole else target.stem,
-                             ext="" if whole else target.suffix, categories=known.names(f["kind"]),
+                             ext="" if whole else target.suffix, categories=known.names(f["kind"]), rule=" · ".join(item["why"]),
                              clash=item["clash"], sure=f["status"] == "approved" or f["confidence"] == "high" and not f["issue"]))
         return found
     if task == "rename":
-        return [row(i["file"], i["src"], i["src"].name, name=i["dst"].stem, ext=i["dst"].suffix, sure=i["sure"], clash=i["clash"],
+        return [row(i["file"], i["src"], i["src"].name, name=i["dst"].stem, ext=i["dst"].suffix, sure=i["sure"], clash=i["clash"], rule=" · ".join(i["why"]),
                     folder=str(i["src"].parent.relative_to(folder))) for i in organize.originals_plan(db, folder)]
     if task == "clean":
         found = [row(i["file"], i["src"], str(i["src"].relative_to(folder)), folder=i["folder"], sure=True) | dict(note=i["note"])
@@ -208,10 +209,9 @@ def proposals(db, library: Path, folder: Path, task: str) -> list[dict]:
 def file_chosen(db, library: Path, folder: Path, ids: set[int], move: bool, progress) -> dict:
     """File the chosen proposals at the places that were shown."""
     plan = [i for i in organize.filing_plan(db, library, scan.inside(db, [folder])) if i["file"]["id"] in ids]
-    for item in plan:
-        if item["file"]["status"] != "approved":
-            organize.edit(db, item["file"]["id"], {"status": "approved"})
-    return organize.apply(db, library, move, {i["file"]["id"] for i in plan}, progress, {i["file"]["id"]: i["target"] for i in plan})
+    batch = uuid.uuid4().hex
+    organize.approve(db, [i["file"]["id"] for i in plan if i["file"]["status"] != "approved"], batch)
+    return organize.apply(db, library, move, {i["file"]["id"] for i in plan}, progress, {i["file"]["id"]: i["target"] for i in plan}, batch)
 
 
 def summary(db, folder: Path) -> dict:

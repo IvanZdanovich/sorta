@@ -1,4 +1,4 @@
-"""File approved items into the library. Never overwrites, never deletes, can be undone."""
+"""File approved items into the library. Never overwrites, never erases, can be undone."""
 import csv
 import json
 import os
@@ -13,6 +13,7 @@ from . import db as store
 from . import finder, names, safety
 from .scan import sha256
 from .groups import Groups
+from .rules import Rules
 from .taxonomy import SHOTS
 
 VERIFY = "_To Verify"
@@ -86,37 +87,49 @@ def safe_name(text: str) -> str:
     return text.strip(" .") or "Untitled"
 
 
-def target_for(db, f, groups: Groups) -> Path:
-    """Library-relative 1-level flat destination of a catalogue row."""
-    return next(_targets(db, f, groups))
+def target_for(db, f, groups: Groups, rules: Rules | None = None) -> Path:
+    """Library-relative destination of a catalogue row: one level of folders, unless a rule of the user says otherwise."""
+    return next(_targets(db, f, groups, (rules or Rules(db)).of(f["id"])))
 
 
-def _targets(db, f, groups: Groups):
-    """Destinations to try in turn, until one is free."""
+def try_rule(db, rule: dict) -> dict:
+    """What a rule would do on its own: how many files it fits, and where the first few would go."""
+    rules, groups = Rules(db, [rule]), Groups(db)
+    found = [store.get(db, i) for i in sorted(rules.fits[0], reverse=True)]
+    known = [f for f in found if f["status"] not in ("pending", "error")]
+    sample = [[f["name"], str(p if rule["folder"] else p.name)] for f in known[:3] for p in [target_for(db, f, groups, rules)]]
+    return dict(matches=len(known), sample=sample)
+
+
+def _targets(db, f, groups: Groups, made: dict):
+    """Destinations to try in turn, until one is free. `made` is what the rules of the user say about the file."""
     axis = layout(db)
+    ruled = names.folder(db, f, groups.is_document(f["category"]), made["folder"]) if made["folder"] else ""
+    if ruled.split("/")[0].casefold() in {VERIFY.casefold(), TO_REVIEW.casefold(), ".sorta"}:  # from a title or place
+        ruled = f"Group - {ruled}"
     day = f["date"] or ""
     if _is_folder(f):
         title = safe_name(f["title"] or f["name"])
         category = f["category"] if f["category"] in groups.all else "Other Documents"
-        if _is_unclear(f):
+        if _is_unclear(f) and not ruled:
             folder_name = safe_name(f"{day} {title}") if day and not title.startswith(day) else title
             yield Path(TO_REVIEW) / (f["custom_name"] or folder_name)
             return
         flat_cat = _flat_folder(category)
         if f["custom_name"]:
             raw = f["custom_name"]
-        elif axis != "category":
+        elif axis != "category" and not ruled:
             raw = f"{day} {flat_cat} - {title}" if day else f"{flat_cat} - {title}"
         else:
             raw = f"{day} {title}" if day and not title.startswith(day) else title
-        yield Path(_folder_for(db, f, category, axis)) / safe_name(raw)
+        yield Path(ruled or _folder_for(db, f, category, axis)) / safe_name(raw)
         return
     category = f["category"]
     if category not in groups.all:
         category = "Other Documents" if f["kind"] == "document" else "Other"
     document = groups.is_document(category)
-    folder = Path(TO_REVIEW if _is_unclear(f) else _folder_for(db, f, category, axis))
-    for stem in names.candidates(db, f, document, names.patterns(db)["document" if document else "media"]):
+    folder = Path(ruled or (TO_REVIEW if _is_unclear(f) else _folder_for(db, f, category, axis)))
+    for stem in names.candidates(db, f, document, made["name"] or names.patterns(db)["document" if document else "media"]):
         yield folder / f"{stem}.{f['ext']}"
 
 
@@ -151,13 +164,14 @@ def _mark_clashes(plan: list[dict], got: str) -> list[dict]:
 
 def filing_plan(db, library: Path, ids=None) -> list[dict]:
     """Where each item that waits would go, in the order of time in which they are filed."""
-    groups, plan = Groups(db), []
+    groups, rules, plan = Groups(db), Rules(db), []
     taken: set[str] = set()
     for f in db.execute("SELECT * FROM files WHERE status IN ('analyzed','approved') "
                         "ORDER BY date, json_extract(meta,'$.captured'), name, id").fetchall():
         if ids is None or f["id"] in ids:
-            target, wanted = _free(_targets(db, f, groups), taken, library)
-            plan.append(dict(file=f, target=target, wanted=wanted))
+            made = rules.of(f["id"])
+            target, wanted = _free(_targets(db, f, groups, made), taken, library)
+            plan.append(dict(file=f, target=target, wanted=wanted, why=list(dict.fromkeys(made["why"].values()))))
     return _mark_clashes(plan, "target")
 
 
@@ -178,7 +192,8 @@ def location(db, f) -> str:
     """Where Sorta put the file, if it did."""
     if f["library_path"]:
         return f["library_path"]
-    op = db.execute("SELECT dst FROM ops WHERE file_id=? AND action='issue' AND undone=0 ORDER BY id", (f["id"],)).fetchone()
+    op = db.execute("SELECT dst FROM ops WHERE file_id=? AND action=? AND undone=0 ORDER BY id",
+                    (f["id"], "trash" if f["status"] == "trashed" else "issue")).fetchone()
     return op["dst"] if op else ""
 
 
@@ -196,6 +211,54 @@ def _journal(db, batch, file_id, action, src, note=""):
     return before
 
 
+DECIDED = ("status", "title", "summary", "category", "date", "date_source", "custom_name", "issue", "issue_note", "kept",
+           "confidence", "proposed", "proposed_note", "declined", "edited")
+
+
+def _log_decision(db, batch: str, before, tags_before):
+    """Record what a decision changed about an item, so that undo can take it back. Call it before the commit."""
+    now, tags = store.get(db, before["id"]), store.get_tags(db, before["id"])
+    fields = {k: [before[k], now[k]] for k in DECIDED if before[k] != now[k]}
+    note = dict(fields=fields, added=[t for t in tags if t not in tags_before], removed=[t for t in tags_before if t not in tags])
+    if set(fields) - {"edited"} or note["added"] or note["removed"]:
+        db.execute("INSERT INTO ops(batch,file_id,action,src,dst,note) VALUES(?,?,'edit','','',?)",
+                   (batch, before["id"], json.dumps(note, ensure_ascii=False)))
+
+
+def _take_back(db, op):
+    """Undo one decision. What has been changed again since then stays."""
+    f, note = store.get(db, op["file_id"]), json.loads(op["note"])
+    if f:
+        fields = {k: old for k, (old, new) in note["fields"].items() if f[k] == new}
+        if fields:
+            store.update(db, f["id"], **fields)
+        tags = store.get_tags(db, f["id"])
+        added, removed = ([tuple(t) for t in note[k]] for k in ("added", "removed"))
+        wanted = [t for t in tags if t not in added] + [t for t in removed if t not in tags]
+        if wanted != tags:
+            store.set_tags(db, f["id"], wanted)
+            _write_finder_tags(f, wanted, tags)
+        store.reindex(db, f["id"])
+    db.execute("UPDATE ops SET undone=1 WHERE id=?", (op["id"],))
+    db.commit()
+
+
+def _write_finder_tags(f, tags, old):
+    if f["library_path"] and Path(f["library_path"]).is_file():
+        try:
+            finder.write(f["library_path"], [name for _, name in tags], remove=[name for _, name in old])
+        except OSError:
+            pass
+
+
+def approve(db, ids, batch: str | None = None) -> int:
+    """Mark items as ready for the library, as one step to undo."""
+    batch, ids = batch or uuid.uuid4().hex, list(ids)
+    for file_id in ids:
+        edit(db, file_id, {"status": "approved"}, batch)
+    return len(ids)
+
+
 def _forget_path(db, path):
     db.execute("DELETE FROM paths WHERE path=?", (str(path),))
 
@@ -209,7 +272,7 @@ def recover(db):
     """Settle operations that were interrupted between journal and catalogue."""
     for op in db.execute(
             "SELECT o.*, f.kind FROM ops o JOIN files f ON f.id=o.file_id WHERE o.undone=0 AND "
-            "o.id=(SELECT max(id) FROM ops WHERE file_id=o.file_id AND undone=0 AND (action NOT IN ('duplicate','rename') OR id=o.id)) AND ("
+            "o.id=(SELECT max(id) FROM ops WHERE file_id=o.file_id AND undone=0 AND (action NOT IN ('duplicate','rename','edit') OR id=o.id)) AND ("
             "(o.action IN ('copy','move') AND f.status='approved') OR "
             "(o.action='regroup' AND f.library_path=o.src) OR "
             "(o.action IN ('issue','duplicate','rename') AND EXISTS(SELECT 1 FROM paths p WHERE p.path=o.src AND p.file_id=o.file_id)))").fetchall():
@@ -229,15 +292,54 @@ def recover(db):
                 _remember_path(db, dst, op["file_id"])
             elif op["action"] == "issue" and not sources(db, op["file_id"]):
                 store.update(db, op["file_id"], status="quarantined")
+    for op in db.execute("SELECT o.*, f.kind FROM ops o JOIN files f ON f.id=o.file_id WHERE o.action='trash' AND o.dst='' AND o.undone=0").fetchall():
+        gone = not _exists_item(Path(op["src"]), op["kind"] == "folder")
+        db.execute("UPDATE ops SET undone=? WHERE id=?", (2 if gone else 1, op["id"]))  # its place in the Trash is not known
+        if gone:
+            _left_for_trash(db, op["file_id"], op["src"])
     db.commit()
 
 
-def apply(db, library: Path, move=False, ids=None, progress=lambda n, total: None, targets: dict[int, Path] | None = None) -> dict:
+def _left_for_trash(db, file_id, path):
+    _forget_path(db, path)
+    f = store.get(db, file_id)
+    if not f["library_path"] and not sources(db, file_id) and not any(i["file_id"] == file_id and Path(i["dst"]).exists() for i in set_aside_list(db)):
+        store.update(db, file_id, status="trashed")
+
+
+def discard(db, library: Path, batch: str, f, path: Path, copy: Path | None, agreed: bool):
+    """Move one original to the Trash, after checking that it is unchanged and that `copy`, if there is one, is good."""
+    is_folder = _is_folder(f)
+    if _digest_item(path, is_folder) != f["sha256"]:
+        raise OSError("Left in place, because it changed since Sorta read it")
+    if copy is None and not agreed:
+        raise OSError("Left in place, because there is no other copy")
+    if copy and (not _exists_item(copy, is_folder) or _digest_item(copy, is_folder) != f["sha256"]):
+        raise OSError(f"Left in place, because the copy that should remain is missing or was edited: {copy}")
+    if copy and os.path.samefile(copy, path):
+        raise OSError("Left in place, because it is the library file itself")
+    op = db.execute("INSERT INTO ops(batch,file_id,action,src,dst,note) VALUES(?,?,'trash',?,'',?)",
+                    (batch, f["id"], str(path), json.dumps({"status": f["status"]}))).lastrowid
+    db.commit()  # known before it happens, like every move
+    try:
+        place = safety.to_trash(path)
+    except OSError:
+        db.execute("UPDATE ops SET undone=1 WHERE id=?", (op,))
+        db.commit()
+        raise
+    db.execute("UPDATE ops SET dst=? WHERE id=?", (str(place), op))
+    db.commit()
+    _left_for_trash(db, f["id"], path)
+    db.commit()
+
+
+def apply(db, library: Path, move=False, ids=None, progress=lambda n, total: None, targets: dict[int, Path] | None = None,
+          batch: str | None = None) -> dict:
     """File approved items: all of them, or only those in `ids`. `targets` are places already shown to the user."""
     recover(db)
-    batch = uuid.uuid4().hex
+    batch = batch or uuid.uuid4().hex
     result: dict[str, Any] = dict(applied=0, errors=[])
-    groups = Groups(db)
+    groups, rules = Groups(db), Rules(db)
     rows = [f for f in db.execute("SELECT * FROM files WHERE status='approved' ORDER BY "
                                   "date, json_extract(meta,'$.captured'), name, id")  # so numbers follow time
             if ids is None or f["id"] in ids]
@@ -247,8 +349,8 @@ def apply(db, library: Path, move=False, ids=None, progress=lambda n, total: Non
             src = next(iter(sources(db, f["id"])), None)
             if src is None:
                 raise OSError("The source folder is no longer there" if _is_folder(f) else "The source file is no longer there")
-            target = (targets or {}).get(f["id"]) or _free(_targets(db, f, groups), set(), library)[0]
-            journal = _journal(db, batch, f["id"], "move" if move else "copy", src)
+            target = (targets or {}).get(f["id"]) or _free(_targets(db, f, groups, rules.of(f["id"])), set(), library)[0]
+            journal = _journal(db, batch, f["id"], "move" if move else "copy", src, json.dumps({"status": f["status"]}))
             if _is_folder(f):
                 entries = store.get_folder_entries(db, f["id"])
                 put_folder = safety.move_folder if move else safety.copy_folder
@@ -283,10 +385,10 @@ def _set_group(db, file_id, name, library_path):
     store.reindex(db, file_id)
 
 
-def regroup(db, library: Path, choices: dict[int, str]) -> dict:
+def regroup(db, library: Path, choices: dict[int, str], batch: str | None = None) -> dict:
     """Put items into another group. Filed ones move to the new folder; undo reverses that."""
     recover(db)
-    batch, groups = uuid.uuid4().hex, Groups(db)
+    batch, groups = batch or uuid.uuid4().hex, Groups(db)
     result: dict[str, Any] = dict(moved=0, errors=[])
     for file_id, name in choices.items():
         f = store.get(db, file_id)
@@ -302,9 +404,12 @@ def regroup(db, library: Path, choices: dict[int, str]) -> dict:
                 updated_row = {**dict(f), "category": name}
                 if name not in ("Other", "Other Documents"):
                     updated_row["confidence"] = "medium"
-                target = library / target_for(db, updated_row, groups)
+                store.update(db, file_id, category=name)
+                made = Rules(db).of(file_id)  # as if it were in that group already
+                db.rollback()
+                target = library / next(_targets(db, updated_row, groups, made))
                 kept = target.with_name(src.name)  # a name the user may have changed
-                target = library / _free(_targets(db, updated_row, groups), set(), library)[0] if kept != src and os.path.lexists(kept) else kept
+                target = library / _free(_targets(db, updated_row, groups, made), set(), library)[0] if kept != src and os.path.lexists(kept) else kept
                 note = json.dumps({"old": f["category"], "new": name})
                 if target != src:
                     journal = _journal(db, batch, file_id, "regroup", src, note)
@@ -316,6 +421,8 @@ def regroup(db, library: Path, choices: dict[int, str]) -> dict:
                 elif name != f["category"]:
                     _journal(db, batch, file_id, "regroup", src, note)(src)
             _set_group(db, file_id, name, path)
+            if not path:
+                _log_decision(db, batch, f, store.get_tags(db, file_id))
             db.commit()
             result["moved"] += 1
             if path:
@@ -326,9 +433,9 @@ def regroup(db, library: Path, choices: dict[int, str]) -> dict:
     return result
 
 
-def _new_name(db, f, path: Path, document: bool, patterns: dict, taken: set[str]) -> tuple[Path, Path] | None:
+def _new_name(db, f, path: Path, document: bool, patterns: dict, ruled: str, taken: set[str]) -> tuple[Path, Path] | None:
     """The free path next to `path` and the wanted one, or None if it has that name or is gone."""
-    pattern = patterns["document" if document else "media"]
+    pattern = ruled or patterns["document" if document else "media"]
     if names.follows(db, f, document, pattern, path.stem) or not path.is_file():
         return None
     return _free((path.with_name(stem + path.suffix) for stem in names.candidates(db, f, document, pattern)), taken, path.parent)
@@ -336,24 +443,24 @@ def _new_name(db, f, path: Path, document: bool, patterns: dict, taken: set[str]
 
 def rename_plan(db) -> list[dict]:
     """Filed items whose name does not follow the pattern, in order of time."""
-    groups, patterns, plan = Groups(db), names.patterns(db), []
+    groups, patterns, rules, plan = Groups(db), names.patterns(db), Rules(db), []
     taken: set[str] = set()
     for f in db.execute("SELECT * FROM files WHERE status='applied' ORDER BY date, json_extract(meta,'$.captured'), name, id"):
         if _is_folder(f):
             continue
         path = Path(f["library_path"])
         document = groups.is_document(f["category"])
-        new = _new_name(db, f, path, document, patterns, taken)
+        new = _new_name(db, f, path, document, patterns, rules.of(f["id"])["name"], taken)
         if not new:
             continue
         plan.append(dict(id=f["id"], category=f["category"], src=path, dst=new[0]))
     return plan
 
 
-def rename(db, ids=None) -> dict:
+def rename(db, ids=None, batch: str | None = None) -> dict:
     """Give filed items their pattern names, in place. Undo restores the old names."""
     recover(db)
-    batch = uuid.uuid4().hex
+    batch = batch or uuid.uuid4().hex
     result: dict[str, Any] = dict(renamed=0, errors=[])
     for item in rename_plan(db):
         if ids is not None and item["id"] not in ids:
@@ -373,24 +480,26 @@ def rename(db, ids=None) -> dict:
 
 def originals_plan(db, folder: Path) -> list[dict]:
     """New names for the originals in a folder, which stay where they are. Folders kept whole are left alone."""
-    groups, patterns, plan = Groups(db), names.patterns(db), []
+    groups, patterns, rules, plan = Groups(db), names.patterns(db), Rules(db), []
     taken: set[str] = set()
     prefix = str(folder).rstrip(os.sep) + os.sep
     for f in db.execute("SELECT f.*, p.path FROM files f JOIN paths p ON p.file_id=f.id WHERE f.kind<>'folder' "
                         "AND f.status IN ('analyzed','approved','skipped','applied') AND substr(p.path, 1, ?)=? "
                         "ORDER BY f.date, json_extract(f.meta,'$.captured'), f.name, p.path", (len(prefix), prefix)).fetchall():
         path = Path(f["path"])
-        new = _new_name(db, f, path, groups.is_document(f["category"]), patterns, taken)
+        made = rules.of(f["id"])
+        new = _new_name(db, f, path, groups.is_document(f["category"]), patterns, made["name"], taken)
         if not new:
             continue
-        plan.append(dict(id=f["id"], file=f, sha256=f["sha256"], src=path, dst=new[0], wanted=new[1], sure=f["confidence"] != "low" and not f["issue"]))
+        plan.append(dict(id=f["id"], file=f, sha256=f["sha256"], src=path, dst=new[0], wanted=new[1], why=[made["why"]["name"]] if made["name"] else [],
+                         sure=f["confidence"] != "low" and not f["issue"]))
     return _mark_clashes(plan, "dst")
 
 
-def rename_originals(db, folder: Path, paths: set[str]) -> dict:
+def rename_originals(db, folder: Path, paths: set[str], batch: str | None = None) -> dict:
     """Rename the chosen originals in place. Undo restores the old names."""
     recover(db)
-    batch = uuid.uuid4().hex
+    batch = batch or uuid.uuid4().hex
     result: dict[str, Any] = dict(renamed=0, errors=[])
     for item in originals_plan(db, folder):
         src = item["src"]
@@ -410,10 +519,12 @@ def rename_originals(db, folder: Path, paths: set[str]) -> dict:
 
 def decline(db, ids):
     """Remember a no, so the same suggestion does not come back."""
+    batch = uuid.uuid4().hex
     for file_id in ids:
         f = store.get(db, file_id)
         if f and f["proposed"]:
             store.update(db, file_id, proposed="", proposed_note="", declined=f"{f['declined']}\n{f['proposed']}".strip())
+            _log_decision(db, batch, f, store.get_tags(db, file_id))
     db.commit()
 
 
@@ -435,7 +546,7 @@ def triage_plan(db, folder: Path | None = None) -> list[dict]:
         plan += [dict(file=f, src=p, action="issue", folder=ISSUE_FOLDERS[f["issue"]], note=f["issue_note"], keep=None)
                  for p in sources(db, f["id"])]
     busy = {item["file"]["id"] for item in plan}
-    for f in db.execute("SELECT * FROM files WHERE status NOT IN ('quarantined','pending') ORDER BY id").fetchall():
+    for f in db.execute("SELECT * FROM files WHERE status NOT IN ('quarantined','pending','trashed') ORDER BY id").fetchall():
         paths = sources(db, f["id"])
         moved = f["library_path"] and db.execute(
             "SELECT 1 FROM ops WHERE file_id=? AND action='move' AND undone=0", (f["id"],)).fetchone()
@@ -458,7 +569,7 @@ def name_conflicts(db, folder: Path) -> list[dict]:
     prefix = str(folder).rstrip(os.sep) + os.sep
     same: dict[tuple[str, str], list[dict]] = {}
     for f in db.execute("SELECT f.*, p.path, p.mtime AS changed FROM files f JOIN paths p ON p.file_id=f.id WHERE f.kind<>'folder' "
-                        "AND f.status NOT IN ('pending','error','quarantined') AND substr(p.path, 1, ?)=? ORDER BY p.mtime DESC, p.path", (len(prefix), prefix)):
+                        "AND f.status NOT IN ('pending','error','quarantined','trashed') AND substr(p.path, 1, ?)=? ORDER BY p.mtime DESC, p.path", (len(prefix), prefix)):
         path = Path(f["path"])
         same.setdefault((COPY_MARK.sub("", path.stem).casefold(), path.suffix.casefold()), []).append(dict(f))
     found = []
@@ -484,7 +595,7 @@ def _compared(f, other) -> str:
 
 
 def triage(db, library: Path, folder: Path | None = None, paths: set[str] | None = None) -> dict:
-    """Move flagged files to the checking folder. Sorta itself never deletes them."""
+    """Move flagged files to the checking folder. Sorta itself never erases them."""
     recover(db)
     batch = uuid.uuid4().hex
     result: dict[str, Any] = dict(moved=0, errors=[])
@@ -526,25 +637,41 @@ def write_list(db, library: Path):
         out = csv.writer(fh)
         out.writerow(["Now", "Was", "Reason"])
         for r in db.execute("SELECT o.*, f.issue_note, f.id fid FROM ops o JOIN files f ON f.id=o.file_id "
-                            "WHERE o.undone=0 AND o.action IN ('issue','duplicate') ORDER BY o.id"):
+                            "WHERE o.undone=0 AND o.action IN ('issue','duplicate') "
+                            "AND NOT EXISTS(SELECT 1 FROM ops t WHERE t.action='trash' AND t.undone<>1 AND t.src=o.dst AND t.id>o.id) ORDER BY o.id"):
             out.writerow([r["dst"], r["src"], r["issue_note"] if r["action"] == "issue" else "Identical copy exists"])
+
+
+def _status_before(op) -> str:
+    return json.loads(op["note"])["status"] if op["note"] else "analyzed"  # entries of older versions have no note
 
 
 def _reverse(db, library: Path, op) -> str:
     """Undo one journal entry. Returns what that was, as a key of UNDONE."""
+    if op["action"] == "edit":
+        _take_back(db, op)
+        return "edit"
     kind = {"issue": "move", "duplicate": "move"}.get(op["action"], op["action"])
     if op["action"] == "regroup" and len(set(json.loads(op["note"]).values())) == 1:
         kind = "rename"  # same group before and after, so only the name changed
     src, dst = Path(op["src"]), Path(op["dst"])
     f = store.get(db, op["file_id"])
     is_folder = _is_folder(f)
+    if op["action"] == "trash":
+        try:
+            os.stat(dst)
+            os.listdir(dst) if is_folder else open(dst, "rb").close()
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            raise OSError(f"Sorta may not open the Trash. Open the Trash, select {dst.name} and choose Put Back") from e
     if not _exists_item(dst, is_folder):
         # Nothing to bring back; settle the entry so that older batches stay reachable.
         db.execute("UPDATE ops SET undone=? WHERE id=?", (1 if _exists_item(src, is_folder) else 2, op["id"]))
         if not _exists_item(src, is_folder):
             db.commit()
             raise OSError(f"No longer there, probably removed by hand: {dst}")
-        kind = "gone"
+        kind = kind if kind == "trash" else "gone"  # back from the Trash by hand
     elif op["action"] == "copy":
         if _digest_item(dst, is_folder) != f["sha256"]:
             raise OSError(f"Left in the library because it was edited: {dst}")
@@ -570,12 +697,16 @@ def _reverse(db, library: Path, op) -> str:
     # An edited file has new content, so leave it for the next scan to pick up.
     if op["action"] == "regroup":
         _set_group(db, f["id"], json.loads(op["note"])["old"], str(src))
-    elif op["action"] != "copy" and _exists_item(src, is_folder) and _digest_item(src, is_folder) == f["sha256"]:
+    elif op["action"] != "copy" and library not in src.parents and _exists_item(src, is_folder) and _digest_item(src, is_folder) == f["sha256"]:
         _remember_path(db, src, f["id"])
     if op["action"] in ("copy", "move"):
-        store.update(db, f["id"], status="analyzed", library_path=None)
+        store.update(db, f["id"], status=_status_before(op), library_path=None)
     elif op["action"] == "issue" and f["status"] == "quarantined":
-        store.update(db, f["id"], status="analyzed")
+        store.update(db, f["id"], status=_status_before(op))
+    elif op["action"] == "trash":
+        safety.left_trash(dst)
+        if f["status"] == "trashed":
+            store.update(db, f["id"], status=_status_before(op))
     db.commit()
     _tidy(dst.parent, library)
     return kind
@@ -590,7 +721,7 @@ def split_folder(db, file_id: int, library: Path) -> dict:
         raise ValueError("Only folder items can be split")
     if f["library_path"]:
         raise ValueError("Undo filing this folder before splitting it")
-    if db.execute("SELECT 1 FROM ops WHERE file_id=? AND undone=0", (file_id,)).fetchone():
+    if db.execute("SELECT 1 FROM ops WHERE file_id=? AND undone=0 AND action<>'edit'", (file_id,)).fetchone():
         raise ValueError("Undo or put back set-aside copies of this folder before splitting it")
     src = next(iter(sources(db, file_id)), None)
     if src is None:
@@ -607,6 +738,8 @@ UNDONE = {  # what undo did: for one item, for several
     "regroup": ("{} moved back to the previous group",) * 2,
     "copy": (f"{{}} taken out of the library. The copies are in {VERIFY}/Undone Copies",) * 2,
     "move": ("{} moved back",) * 2,
+    "trash": ("{} put back from the Trash",) * 2,
+    "edit": ("{} item is as it was before", "{} items are as they were before"),
     "gone": ("{} was no longer in the library", "{} were no longer in the library"),
 }
 
@@ -622,6 +755,8 @@ def _reverse_all(db, library, ops) -> dict:
             db.rollback()
             result["errors"].append((Path(op["dst"]).name, str(e)))
     write_list(db, library)
+    if len(kinds) > 1:
+        result["undone"] -= kinds.pop("edit", 0)  # it belonged to the rest, such as the approval before a copy
     done = [words[kinds[kind] > 1].format(kinds[kind]) for kind, words in UNDONE.items() if kinds[kind]]
     result["message"] = ". ".join(done) or ("Nothing was undone" if ops else "Nothing to undo")
     return result
@@ -633,15 +768,44 @@ def latest_batch(db) -> str | None:
     return last["batch"] if last else None
 
 
+DOING = dict(copy="copying", move="moving", issue="setting aside", duplicate="setting aside", regroup="group change of", rename="renaming", trash="moving to Trash:")
+
+
+def latest_work(db) -> str:
+    """What undo would reverse, in words, such as "copying 3 items"."""
+    rows = db.execute("SELECT action, note FROM ops WHERE batch=? AND undone=0 ORDER BY id", (latest_batch(db),)).fetchall()
+    rows = [r for r in rows if r["action"] != "edit"] or rows  # an approval before a copy goes without saying
+    if not rows:
+        return ""
+    doing = _decision(json.loads(rows[0]["note"])) if rows[0]["action"] == "edit" else DOING.get(rows[0]["action"], "change of")
+    return f"{doing} {len(rows)} item{'s' * (len(rows) != 1)}"
+
+
+def _decision(note) -> str:
+    fields = note["fields"]
+    if "status" in fields:
+        return dict(approved="approving", skipped="skipping").get(fields["status"][1], "back to review:")
+    if "category" in fields:
+        return "group change of"
+    return "changes to" if set(fields) - {"edited"} else "tag change of"
+
+
+def confident(db, shown) -> list:
+    """The items among `shown` that the AI is highly confident about, waiting for a decision and without a problem."""
+    wanted = set(shown)
+    return [f for f in db.execute("SELECT * FROM files WHERE status='analyzed' AND issue='' AND confidence='high' ORDER BY date DESC, id")
+            if f["id"] in wanted]
+
+
 def undo(db, library: Path, expected: str | None = None) -> dict:
-    """Reverse the latest batch of filing, setting aside, regrouping or renaming.
+    """Reverse the latest step: a decision about items, or filing, setting aside, regrouping, renaming or the Trash.
 
     With `expected`, only if that batch is still the latest one, so that asking twice never undoes two.
     """
     recover(db)
     batch = latest_batch(db)
     if expected is not None and batch != expected:
-        raise ValueError("Nothing was undone, because this is no longer the latest operation. Check the list, then choose Undo last again")
+        raise ValueError("Nothing was undone, because this is no longer the latest operation. Check the list, then choose Undo again")
     return _reverse_all(db, library, db.execute(
         "SELECT * FROM ops WHERE batch=? AND undone=0 ORDER BY id DESC", (batch,)).fetchall())
 
@@ -652,6 +816,7 @@ def set_aside_list(db) -> list[dict]:
         "SELECT o.id, o.file_id, o.action, o.src, o.dst, f.title, f.name, f.issue_note "
         "FROM ops o JOIN files f ON f.id=o.file_id "
         "WHERE o.undone=0 AND o.action IN ('issue','duplicate') "
+        "AND NOT EXISTS(SELECT 1 FROM ops t WHERE t.action='trash' AND t.undone<>1 AND t.src=o.dst AND t.id>o.id) "
         "ORDER BY o.id DESC"
     ).fetchall()
     seen_dst: set[str] = set()
@@ -711,10 +876,10 @@ def put_back(db, library: Path, file_id: int) -> dict:
     return result
 
 
-def edit(db, file_id: int, changes: dict):
-    """Apply review edits. Filed items keep their place; their Finder tags are refreshed."""
+def edit(db, file_id: int, changes: dict, batch: str | None = None, log=True):
+    """Apply review edits, and record them for undo: with the same `batch`, as one step. Filed items keep their place; their Finder tags are refreshed."""
     f = store.get(db, file_id)
-    old = [name for _, name in store.get_tags(db, file_id)]
+    old = store.get_tags(db, file_id)
     if {"title", "summary", "category", "date", "tags", "custom_name"} & set(changes):
         store.update(db, file_id, edited=1)
     fields = {k: changes[k] for k in ("title", "summary", "category", "date", "status", "custom_name") if k in changes}
@@ -739,10 +904,8 @@ def edit(db, file_id: int, changes: dict):
         new_tags = None
     if new_tags is not None:
         store.set_tags(db, file_id, new_tags)
-        if f["library_path"] and Path(f["library_path"]).is_file():
-            try:
-                finder.write(f["library_path"], [name for _, name in new_tags], remove=old)
-            except OSError:
-                pass
+        _write_finder_tags(f, new_tags, old)
+    if log:
+        _log_decision(db, batch or uuid.uuid4().hex, f, old)
     store.reindex(db, file_id)
     db.commit()

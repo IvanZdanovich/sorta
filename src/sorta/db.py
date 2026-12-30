@@ -7,7 +7,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS files(
   id INTEGER PRIMARY KEY, sha256 TEXT NOT NULL UNIQUE, size INTEGER NOT NULL, mtime REAL NOT NULL,
   name TEXT NOT NULL, ext TEXT NOT NULL, kind TEXT NOT NULL,
-  -- pending -> analyzed -> approved -> applied; or skipped / error / quarantined
+  -- pending -> analyzed -> approved -> applied; or skipped / error / quarantined / trashed
   status TEXT NOT NULL DEFAULT 'pending',
   title TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '',
   date TEXT NOT NULL DEFAULT '', date_source TEXT NOT NULL DEFAULT '',
@@ -137,6 +137,7 @@ def reindex(db, file_id):
 
 def delete_file(db, file_id):
     db.execute("DELETE FROM fts WHERE rowid=?", (file_id,))
+    db.execute("DELETE FROM ops WHERE file_id=? AND action='edit'", (file_id,))  # its id may be given to another file
     db.execute("DELETE FROM files WHERE id=?", (file_id,))
 
 

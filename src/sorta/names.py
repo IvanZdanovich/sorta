@@ -107,11 +107,8 @@ def _people(db, names) -> str:
     return "_".join(shown[:4]) + (f"_and_{len(shown) - 4}_more" if len(shown) > 4 else "")
 
 
-def stem(db, f, is_document: bool, pattern: str, code: str = "") -> str:
-    """The name without extension. Parts with nothing to say are left out. `code` goes in front of the type at the end."""
-    from .organize import safe_name
-    if f["custom_name"]:
-        return safe_name(f["custom_name"] + (f"_{code}" if code else ""))
+def values(db, f, is_document: bool) -> dict[str, str]:
+    """What each of PARTS says about a file; empty where nothing is known."""
     tags: dict[str, list[str]] = {}
     for facet, name in store.get_tags(db, f["id"]):
         tags.setdefault(facet, []).append(name)
@@ -121,7 +118,7 @@ def stem(db, f, is_document: bool, pattern: str, code: str = "") -> str:
     count = len(tags.get("person", [])) or json.loads(f["meta"]).get("people", 0)
     shot = next((t for t in types if t in SHOTS), "") or ("" if is_document else shot_type(count))
     type_ = next((t for t in types if t not in SHOTS), "") or f["kind"]
-    values = {
+    return {
         "yyyy": f["date"][:4], "mm": f["date"][5:7], "dd": f["date"][8:10],
         "who": _people(db, tags.get("person", [])),
         "event": next(iter(tags.get("event", [])), "") or next((t for t in topics if t in EVENTS), ""),
@@ -131,13 +128,31 @@ def stem(db, f, is_document: bool, pattern: str, code: str = "") -> str:
         "unique": _own_number(f["name"]) or _code(f), "original": f["name"].rsplit(".", 1)[0],
     }
 
-    def fill(match):
-        return next((values[n] for n in match[1].split("|") if values[n]), "")
+
+def _fill(known: dict[str, str]):
+    return lambda match: next((known[n] for n in match[1].split("|") if known[n]), "")
+
+
+def folder(db, f, is_document: bool, pattern: str) -> str:
+    """The folder a rule means for a file. Steps with nothing to say are left out, so it may be empty."""
+    from .organize import safe_name
+    fill = _fill({k: v.replace("_", " ") for k, v in values(db, f, is_document).items()})
+    steps = [re.sub(r"([_\- ])[_\- ]*(?=[_\- ])", "", PART.sub(fill, step)).strip("_-. ") for step in pattern.split("/")]
+    return "/".join(safe_name(step) for step in steps if step)
+
+
+def stem(db, f, is_document: bool, pattern: str, code: str = "") -> str:
+    """The name without extension. Parts with nothing to say are left out. `code` goes in front of the type at the end."""
+    from .organize import safe_name
+    if f["custom_name"]:
+        return safe_name(f["custom_name"] + (f"_{code}" if code else ""))
+    known = values(db, f, is_document)
+    fill = _fill(known)
     last = LAST_IS_TYPE.search(pattern)
     head, tail = (pattern[:last.start()], pattern[last.start():]) if last else (pattern, "")
     head = PART.sub(fill, head)
     if not re.search(r"[^\W\d_]", head) and not re.search(r"[{|](?:unique|original)[|}]", pattern):  # a date and a type would say too little
-        head += f"_{values['title'] or values['unique']}"
+        head += f"_{known['title'] or known['unique']}"
     if code and code not in head:
         head += f"_{code}"
     return safe_name(re.sub(r"([_\- ])[_\- ]*(?=[_\- ])", "", head + PART.sub(fill, tail)).strip("_- "))
@@ -154,7 +169,8 @@ def candidates(db, f, is_document: bool, pattern: str):
 
 def follows(db, f, is_document: bool, pattern: str, current: str) -> bool:
     """Whether a file already has its name, with or without the code."""
-    mark = "\0"
-    coded = re.escape(stem(db, f, is_document, pattern, _code(f)).casefold().replace(_code(f), mark))
-    allowed = coded.replace(re.escape(mark), re.escape(_code(f)) + r"(-\d+)?")
-    return current.casefold() == stem(db, f, is_document, pattern).casefold() or re.fullmatch(allowed, current.casefold()) is not None
+    code = _code(f).casefold()
+    second = f"{code}-2"  # a further identical copy; any number may stand there
+    plain, coded, numbered = (stem(db, f, is_document, pattern, c).casefold() for c in ("", code, second))
+    further = re.escape(numbered).replace(re.escape(second), re.escape(code) + r"-\d+")
+    return current.casefold() in (plain, coded) or re.fullmatch(further, current.casefold()) is not None

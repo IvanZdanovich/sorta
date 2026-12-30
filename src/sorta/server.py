@@ -14,7 +14,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from . import db as store
-from . import faces, folder_job, groups, llm, names, organize, search
+from . import batch, faces, folder_job, groups, llm, names, organize, rules, search, workflow
 from .analyze import parse_date
 from .extract import ExtractError, MediaHelper
 from .taxonomy import parse_tag
@@ -127,7 +127,7 @@ def clean_changes(f, body, names) -> dict:
             raise BadRequest(f"“{unusable[0]}” cannot be a tag. Use letters or digits, such as topic:garden")
         changes["tags"] = [tag for _, tag in parsed]
     if "status" in body:
-        if body["status"] not in ("analyzed", "approved", "skipped") or f["status"] in ("applied", "pending", "error", "quarantined"):
+        if body["status"] not in ("analyzed", "approved", "skipped") or f["status"] in ("applied", "pending", "error", "quarantined", "trashed"):
             raise BadRequest("This item cannot change to that status")
         changes["status"] = body["status"]
     changes["keep"] = body.get("keep") is True
@@ -143,7 +143,7 @@ def make_server(library: Path, port=0):
         llm.configure(store.setting(saved, "ai"))
     reading = folder_job.FolderJob(library)
     job = dict(running=False, done=0, total=0, found=0, error="")
-    filing = dict(running=False, done=0, total=0)  # read by the page while its filing request runs
+    filing = dict(running=False, done=0, total=0, work="")  # read by the page while its filing request runs
 
     def update_job(**fields):
         with job_lock:
@@ -170,10 +170,10 @@ def make_server(library: Path, port=0):
             found["error"] = str(e)
         return {**llm.current(), **found, "fixed": llm.fixed(), "providers": [dict(key=k, name=v[0]) for k, v in llm.PROVIDERS.items()]}
 
-    def file_items(work):
+    def file_items(work, doing="Adding to library"):
         def report(n, total):
             with job_lock:
-                filing.update(running=True, done=n, total=total)
+                filing.update(running=True, done=n, total=total, work=doing)
         try:
             return work(report)
         finally:
@@ -192,12 +192,18 @@ def make_server(library: Path, port=0):
                 "moves": [dict(id=f["id"], title=f["title"], old=f["category"], new=f["proposed"], note=f["proposed_note"],
                                filed=bool(f["library_path"])) for f in groups.proposals(db)]}
 
+    def rules_page(db, folder=None):
+        known = rules.Rules(db)
+        return {"rules": [rule | {"matches": len(fits)} for rule, fits in zip(known.all, known.fits, strict=True)],
+                "suggestions": rules.suggest(db, folder), "parts": names.PARTS}
+
     def names_page(db):
+        ruled = rules.Rules(db)
         known, sample = groups.Groups(db), {"media": [], "document": []}
         for f in db.execute("SELECT * FROM files WHERE status IN ('analyzed','approved','applied') ORDER BY id DESC LIMIT 200"):
             rows = sample["document" if known.is_document(f["category"]) else "media"]
             if len(rows) < 4:
-                rows.append([f["name"], str(organize.target_for(db, f, known))])
+                rows.append([f["name"], str(organize.target_for(db, f, known, ruled))])
         return {"layout": organize.layout(db), "layouts": list(organize.LAYOUTS),
                 "patterns": names.patterns(db), "parts": names.PARTS, "sample": sample,
                 "renames": [dict(id=i["id"], old=i["src"].name, new=i["dst"].name) for i in organize.rename_plan(db)]}
@@ -321,15 +327,24 @@ def make_server(library: Path, port=0):
                 if not 1 <= limit <= MAX_PAGE_SIZE:
                     raise BadRequest(f"The limit must be between 1 and {MAX_PAGE_SIZE}")
                 rows, total = search.search(db, args.get("q", ""), limit, offset, args.get("order", "relevance"))
-                return self.reply({"total": total, "files": [to_json(db, f) for f in rows]})
+                return self.reply({"total": total, "files": [to_json(db, f) for f in rows],
+                                   "confident": len(organize.confident(db, search.ids(db, args.get("q", ""))))})
+            if path == "/api/facets":
+                return self.reply(search.facets(db, 200, args.get("q", "")))
+            if path == "/api/ids":
+                return self.reply({"ids": search.ids(db, args.get("q", ""))})
+            if path == "/api/confident":
+                known, own = groups.Groups(db), rules.Rules(db)
+                return self.reply([dict(id=f["id"], title=f["title"] or f["name"], target=str(organize.target_for(db, f, known, own)))
+                                   for f in organize.confident(db, search.ids(db, args.get("q", "")))])
             if path == "/api/overview":
                 counts = {r[0]: r[1] for r in db.execute("SELECT status, count(*) FROM files GROUP BY status")}
                 moves = len(groups.proposals(db))
                 counts["flagged"] = db.execute("SELECT count(*) FROM files WHERE issue<>'' AND status='analyzed'").fetchone()[0]
                 set_aside = len(organize.set_aside_list(db))
                 undo_batch = organize.latest_batch(db)
-                return self.reply({"counts": counts, "set_aside": set_aside, "facets": search.facets(db), "library": str(library),
-                                   "undoable": undo_batch is not None, "undo_batch": undo_batch, "moves": moves})
+                return self.reply({"counts": counts, "set_aside": set_aside, "facets": search.facets(db), "library": re.sub(f"^{re.escape(str(Path.home()))}(?=/)", "~", str(library)),
+                                   "undoable": undo_batch is not None, "undo_batch": undo_batch, "undo_work": organize.latest_work(db), "moves": moves})
             if path == "/api/progress":
                 with job_lock:
                     return self.reply(dict(filing))
@@ -339,6 +354,11 @@ def make_server(library: Path, port=0):
                 return self.reply(group_page(db))
             if path == "/api/names":
                 return self.reply(names_page(db))
+            if path == "/api/rules":
+                return self.reply(rules_page(db, folder_job.source_folder(args["folder"], library) if args.get("folder") else None))
+            if path == "/api/workflow":
+                return self.reply(json.dumps(workflow.export(db), indent=2, ensure_ascii=False).encode(),
+                                  extra_headers={"Content-Disposition": 'attachment; filename="sorta-workflow.json"'})
             if path == "/api/triage":
                 return self.reply([dict(folder=i["folder"], src=str(i["src"]), note=i["note"]) for i in organize.triage_plan(db)])
             if path == "/api/people":
@@ -358,11 +378,37 @@ def make_server(library: Path, port=0):
 
         def post(self, db, path, body):
             if path == "/api/approve-confident":
-                n = db.execute("UPDATE files SET status='approved' WHERE status='analyzed' AND issue='' AND confidence='high'").rowcount
-                db.commit()
-                return self.reply({"approved": n})
+                wanted = id_list(body) if "ids" in body else search.ids(db, "")
+                return self.reply({"approved": organize.approve(db, [f["id"] for f in organize.confident(db, wanted)])})
+            if path == "/api/selection":
+                return self.reply(batch.summary(db, id_list(body)))
+            if path == "/api/batch/names":
+                return self.reply([dict(old=i["src"].name, new=i["dst"].name, folder=str(i["src"].parent)) for i in batch.names_plan(db, id_list(body))])
+            if path == "/api/batch":
+                ids, action = id_list(body), text(body, "action")
+                if action in batch.STATUS:
+                    return self.reply(batch.set_status(db, ids, batch.STATUS[action]))
+                if action == "group":
+                    return self.reply(batch.set_group(db, library, ids, text(body, "group")))
+                if action in ("tag", "untag"):
+                    return self.reply(batch.change_tag(db, ids, text(body, "tag"), action == "tag"))
+                if action == "rename":
+                    return self.reply(batch.rename(db, ids))
+                if action == "aside":
+                    return self.reply(batch.set_aside(db, library, ids))
+                if action == "library":
+                    return self.reply(file_items(lambda report: batch.to_library(db, library, ids, body.get("move") is True, report)))
+                raise BadRequest("Unknown action")
+            if path in ("/api/trash", "/api/trash/plan"):
+                plan = batch.aside_trash_plan(db, set(id_list({"ids": body["ops"]}))) if "ops" in body else batch.trash_plan(db, id_list(body))
+                if path == "/api/trash/plan":
+                    return self.reply([dict(key=i["key"], title=i["file"]["title"] or i["file"]["name"], paths=[str(p) for p in i["paths"]],
+                                            copy=str(i["copy"] or "")) for i in plan])
+                alone = set(id_list({"ids": body.get("alone", [])}))
+                return self.reply(file_items(lambda report: batch.trash(db, library, plan, alone, report), "Moving to Trash"))
             if path == "/api/apply":
-                return self.reply(file_items(lambda report: organize.apply(db, library, body.get("move") is True, progress=report)))
+                return self.reply(file_items(lambda report: organize.apply(
+                    db, library, body.get("move") is True, set(search.ids(db, text(body, "q"))) if "q" in body else None, report)))
             if path == "/api/start":
                 reading.start(folder_job.source_folder(text(body, "folder", ""), library), text_list(body, "tasks"), body.get("again") is True)
                 return self.reply(start_page(db))
@@ -376,6 +422,16 @@ def make_server(library: Path, port=0):
                 store.save_setting(db, "ai", choice)
                 llm.configure(choice)
                 return self.reply(ai_page())
+            if path == "/api/rules":
+                rules.save(db, body.get("rules"))
+                return self.reply(rules_page(db))
+            if path == "/api/rules/try":
+                return self.reply(organize.try_rule(db, rules.check(body)))
+            if path == "/api/rules/decline":
+                rules.decline(db, body)
+                return self.reply(rules_page(db))
+            if path == "/api/workflow":
+                return self.reply({"message": "Added " + workflow.load(db, body.get("workflow"), body.get("replace") is True)})
             if path == "/api/config":
                 folder_job.save_config(db, body)
                 return self.reply(folder_job.config(db))
@@ -473,9 +529,10 @@ def make_server(library: Path, port=0):
             if f:
                 changes = clean_changes(f, body, groups.Groups(db).names(f["kind"]))
                 wanted = changes.pop("category", f["category"]) if f["status"] == "applied" else f["category"]
-                organize.edit(db, f["id"], changes)
+                step = secrets.token_hex(16)  # edits and a new group in one save are one step to undo
+                organize.edit(db, f["id"], changes, step)
                 if wanted != f["category"]:  # a filed item moves to its new folder; undo reverses it
-                    errors = organize.regroup(db, library, {f["id"]: wanted})["errors"]
+                    errors = organize.regroup(db, library, {f["id"]: wanted}, step)["errors"]
                     if errors:
                         raise BadRequest(errors[0][1])
                 return self.reply(to_json(db, store.get(db, f["id"]), detail=True))

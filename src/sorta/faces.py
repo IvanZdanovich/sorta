@@ -238,7 +238,7 @@ def _retag(db, before: dict):
         if new != old:
             gone, added = ({("person", normalize_tag(n)) for n in group} for group in (old - new, new - old))
             tags = [t for t in store.get_tags(db, file_id) if t not in gone]
-            organize.edit(db, file_id, {"tags": tags + sorted(added - set(tags))})
+            organize.edit(db, file_id, {"tags": tags + sorted(added - set(tags))}, log=False)
 
 
 def rematch(db, before=None):

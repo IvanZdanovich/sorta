@@ -37,7 +37,7 @@ confidence are wrong ([results and their limits](../evals/README.md)). They are 
 
 ## 4. Keep it dependable
 
-- **Try-out with about five people**, to see whether they understand Approve, File and Set aside as separate steps.
+- **Try-out with about five people**, to see whether they understand To review, Approved and In library as separate steps.
 - **Publish on PyPI**, under another package name, because `sorta` is taken there.
 
 ## Later, if wanted

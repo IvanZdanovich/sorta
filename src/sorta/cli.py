@@ -2,17 +2,19 @@
 import argparse
 import contextlib
 import importlib.util
+import json
 import os
 import shutil
 import signal
 import sys
+import uuid
 import threading
 import webbrowser
 from pathlib import Path
 
 from . import __version__
 from . import db as store
-from . import faces, groups, llama, llm, names, organize, scan, search
+from . import faces, groups, llama, llm, names, organize, rules, scan, search, workflow
 from .analyze import analyze
 from .extract import ExtractError, MediaHelper, build_helper
 from .native import media
@@ -75,10 +77,11 @@ def _organize(db, library: Path, state: Path, args):
     inside, known = scan.inside(db, args.paths), groups.Groups(db)
     waiting = [f for f in db.execute("SELECT * FROM files WHERE status IN ('analyzed','approved') ORDER BY date, name, id")
                if f["id"] in inside]
+    ruled = rules.Rules(db)
     ready = [f for f in waiting if f["status"] == "approved" or not f["issue"] and (args.all or f["confidence"] == "high")]
     print()
     for f in ready:
-        print(f"{f['name']}  ->  {organize.target_for(db, f, known)}")
+        print(f"{f['name']}  ->  {organize.target_for(db, f, known, ruled)}")
     if len(waiting) > len(ready):
         print(f"{len(waiting) - len(ready)} need a look first: sorta review" + ("" if args.all else " (or add --all for the unflagged ones)"))
     if not ready:
@@ -92,9 +95,9 @@ def _organize(db, library: Path, state: Path, args):
         print("Nothing was filed. Run it again to continue, or add --yes to skip the question")
         return 0
     ids = {f["id"] for f in ready}
-    db.executemany("UPDATE files SET status='approved' WHERE id=?", [(i,) for i in ids])
-    db.commit()
-    code = _report(organize.apply(db, library, args.move, ids), "applied")
+    batch = uuid.uuid4().hex
+    organize.approve(db, [f["id"] for f in ready if f["status"] != "approved"], batch)
+    code = _report(organize.apply(db, library, args.move, ids, batch=batch), "applied")
     print("Reverse with: sorta undo")
     return code
 
@@ -146,6 +149,52 @@ def _ai(db, args):
             raise ValueError("Sorta downloads models only for the llama.cpp server that it starts itself")
         llama.download(now["model"])
     print("Models: " + (", ".join(llm.models()) or "none yet. Get one with: sorta ai --download"))
+
+
+def _rule_line(rule) -> str:
+    return "  ".join([rule["when"], "->", *(f"{k} {rule[k]}" for k in ("folder", "name") if rule[k])])
+
+
+def _rules(db, args):
+    mine = rules.load(db)
+    if args.action == "add":
+        rule = rules.check({"when": args.what or "", "name": args.name or "", "folder": args.folder or ""})
+        rules.save(db, [rule, *mine] if args.first else [*mine, rule])
+        tried = organize.try_rule(db, rule)
+        print(f"Saved. It fits {tried['matches']} files" + "".join(f"\n    {old}  ->  {new}" for old, new in tried["sample"]))
+    elif args.action == "remove":
+        if not (args.what or "").isdigit() or not 1 <= int(args.what) <= len(mine):
+            raise ValueError("Give the number shown by: sorta rules")
+        gone = mine.pop(int(args.what) - 1)
+        rules.save(db, mine)
+        print(f"Removed: {_rule_line(gone)}")
+    elif args.action == "learn":
+        folder = Path(args.what).expanduser().resolve() if args.what else None
+        if folder and not scan.inside(db, [folder]):
+            raise ValueError(f'Sorta has not read that folder yet. Run: sorta import "{folder}"')
+        found = rules.suggest(db, folder)
+        for rule in found:
+            print(f"{_rule_line(rule)}\n    seen in {rule['examples']} files, such as {', '.join(rule['sample'])}")
+        if args.accept and found:
+            rules.save(db, mine + [{k: r[k] for k in rules.FIELDS} for r in found])
+            print(f"{len(found)} saved")
+        else:
+            print(f"{len(found)} suggestions" + (". Take them all with --accept, or choose in: sorta review" if found else
+                  ". Sorta learns from names you typed in the review, or from a folder you keep in order: sorta rules learn <folder>"))
+    else:
+        for n, (rule, fits) in enumerate(zip(mine, rules.Rules(db).fits, strict=True), 1):
+            print(f"{n}. {_rule_line(rule)}  ({len(fits)} files)")
+        if not mine:
+            print('No rules yet. Add one: sorta rules add "type:invoice org:acme" --folder "Flat/{yyyy}" --name "{yyyy}-{mm} {org}"')
+
+
+def _workflow(db, args):
+    if args.action == "export":
+        with open(args.file, "x", encoding="utf-8") as out:  # never overwrites
+            json.dump(workflow.export(db), out, indent=2, ensure_ascii=False)
+        print(f"Saved to {args.file}. It holds your rules, groups and settings, but no files. Rules and groups may name people or companies")
+    else:
+        print(f"Added {workflow.load(db, workflow.read(args.file.read_bytes()), args.replace)}")
 
 
 def _doctor():
@@ -230,7 +279,18 @@ def parser():
     c.add_argument("--url", help="address on this computer; empty restores the usual one")
     c.add_argument("--model", help="a model the server offers; empty restores the default")
     c.add_argument("--download", action="store_true", help="fetch the chosen llama.cpp model (the default is 5.2 GB)")
-    add("undo", "Reverse the latest apply, triage, resort or rename")
+    c = add("rules", "Show, add or learn rules: files that a search finds get this name and folder")
+    c.add_argument("action", nargs="?", default="list", choices=["list", "add", "remove", "learn"])
+    c.add_argument("what", nargs="?", help='add: which files, such as "type:invoice org:acme"; remove: the number; learn: a folder you keep in order')
+    c.add_argument("--name", metavar="PATTERN", help='such as "{yyyy}-{mm} {org}"')
+    c.add_argument("--folder", metavar="PATTERN", help='inside the library, such as "Flat/{yyyy}"')
+    c.add_argument("--first", action="store_true", help="put the new rule before the others")
+    c.add_argument("--accept", action="store_true", help="save all suggestions")
+    c = add("workflow", "Take your rules, groups and settings to another computer")
+    c.add_argument("action", choices=["export", "import"])
+    c.add_argument("file", type=Path)
+    c.add_argument("--replace", action="store_true", help="import: drop the rules that are here now")
+    add("undo", "Reverse the latest step: a decision, apply, triage, resort, rename or Trash")
     c = add("faces", "Recognize family members, locally (optional)")
     c.add_argument("action", choices=["setup", "scan", "learn", "list", "forget"])
     c.add_argument("what", nargs="?", help="learn: folder with one subfolder per person; forget: a name")
@@ -326,15 +386,14 @@ def _dispatch(db, library: Path, state: Path, args):
         from .server import serve
         serve(library, args.port, None if args.no_open else webbrowser.open)
     elif args.cmd == "approve":
-        cur = db.execute("UPDATE files SET status='approved' WHERE status='analyzed' AND issue='' AND (? OR confidence='high')", (args.all,))
-        db.commit()
-        print(f"{cur.rowcount} approved. Next: sorta apply")
+        ready = db.execute("SELECT id FROM files WHERE status='analyzed' AND issue='' AND (? OR confidence='high')", (args.all,)).fetchall()
+        print(f"{organize.approve(db, [r['id'] for r in ready])} approved. Next: sorta apply")
     elif args.cmd == "apply":
         if args.dry_run:
-            known = groups.Groups(db)
+            known, ruled = groups.Groups(db), rules.Rules(db)
             ready = db.execute("SELECT * FROM files WHERE status='approved' ORDER BY id").fetchall()
             for f in ready:
-                print(f"{f['name']}  ->  {organize.target_for(db, f, known)}")
+                print(f"{f['name']}  ->  {organize.target_for(db, f, known, ruled)}")
             if not ready:
                 print("Nothing to file. Approve items first: sorta review")
         else:
@@ -396,6 +455,10 @@ def _dispatch(db, library: Path, state: Path, args):
             print(organize.save_layout(db, args.axis))
         else:
             print(organize.layout(db))
+    elif args.cmd == "rules":
+        _rules(db, args)
+    elif args.cmd == "workflow":
+        _workflow(db, args)
     elif args.cmd == "ai":
         _ai(db, args)
     elif args.cmd == "undo":

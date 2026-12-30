@@ -9,7 +9,7 @@ Needs Python 3.11+ and [llama.cpp](https://github.com/ggml-org/llama.cpp). On ma
 
 ```sh
 brew install llama.cpp                # on Linux, see the llama.cpp page
-git clone --branch v0.2.0 https://github.com/IvanZdanovich/sorta.git && cd sorta
+git clone --branch v0.3.0 https://github.com/IvanZdanovich/sorta.git && cd sorta
 uv tool install .
 sorta ai --download                   # the model, Gemma 4 E4B, 5.2 GB
 sorta doctor
@@ -42,7 +42,7 @@ groups, and which bad files to look for. They are remembered for the next run.
 
 When the folder is read, each task has its own list of proposals. Click a file to see its picture, text and tags, change its
 name or group in the list, and untick what should stay as it is. Nothing is moved or renamed until you confirm, and
-**Undo last** reverses it. The page opens at Start when no items are waiting for review.
+**Undo** reverses it. The page opens at Start when no items are waiting for review.
 
 In the terminal, in one go, for a folder you want sorted:
 
@@ -66,23 +66,47 @@ Without the browser: `sorta approve` (only high-confidence items, or `--all`), `
 `sorta apply`. An interrupted import continues where it stopped with `sorta analyze`.
 
 - `apply` **copies** by default. On APFS the copies take no extra space. `apply --move` moves the originals.
-- `sorta undo` reverses the latest filing, setting aside, group move or rename, and says what it did. Repeat it to go
-  further back. **Undo last** in the review page reverses only the operation you saw there, so a double click undoes one.
+- `sorta undo` reverses the latest step, a decision or a change to files, and says what it did. Repeat it to go
+  further back. **Undo** in the review page reverses only the operation you saw there, so a double click undoes one.
 - `sorta dupes` lists identical files. Files are compared by content, so equal names never make a duplicate and different
   names never hide one. **Find duplicates and bad files** also points out different files with the same name, such as
   `report.pdf` and `report (1).pdf`, and says how much of their text is the same.
 
-In the review page, a search covers the selected queue and says when other items match. The address keeps the queue, search
+The review page has one list for each step, and the actions of a list stand above it:
+
+1. **To review**: check the name and group, then approve or skip. **Approve … the AI is sure about** shows those items first.
+2. **Approved**: copy or move the listed items into the library.
+3. **In library**: what is done. **Undo** at the top names the change it reverses, such as "Undo copying 3 items".
+
+The **Filter** list narrows the open list by type, year, organization, person, place, topic or event. Each filter in use shows as a
+chip; two of the same kind show items with either. A search covers the open list, and so do the actions: with a search, only the items you see are approved, copied or moved. **Problems**
+is the exception: it shows all problem items and extra copies before you confirm. The address keeps the list, search
 and order, so a reload brings them back. The page asks before it drops edits you have not saved.
 
-## Your files are never deleted
+**Work on many items at once**: tick them, or use **Select all** above the list; Shift-click ticks a range. The actions for the ticked
+items then stand on top, each with the number of items it changes: approve, skip, back to review, copy or move into the library, change
+the group, add or remove a tag, rename, set aside, and move the originals to the Trash.
 
-Sorta has no delete function. Files are renamed into place and never replace another file. Each move is recorded
+**Undo** takes back one step at a time, in order: approvals, skips, tags, groups and typed details as well as copies, moves, new names
+and the Trash. The button names the step, and Command or Control + Z does the same. What changed again since then stays. Undoing a copy
+leaves the item approved, as it was before; the next Undo takes back the approval. `sorta undo` works through the same steps.
+
+## Sorta never erases your files
+
+The one way to delete is **Move originals to Trash…**, and only you can start it. It first lists the files:
+
+- **With another copy**, such as the library file: the original goes only after Sorta has read that copy again and found it identical.
+- **Without another copy**: these go only when you tick their box.
+
+Undo puts them back until you empty the Trash, and Finder's **Put Back** works too. An original that changed since Sorta read it stays.
+On a disk without a Trash, such as some network drives, files stay as well.
+
+In all other work, files are renamed into place and never replace another file. Each move is recorded
 before it happens, so an interrupted one can still be undone. The single exception is a move to another disk:
 the original goes only after its copy is flushed and both sides are hashed again.
 This is not a backup: keep Time Machine or similar for disk failure and for what you delete yourself.
 
-Files that need a look are flagged during analysis. **Set aside** in the review page, or `sorta triage`, moves them:
+Files that need a look are listed under **Problems**. **Problems > Set aside problems and copies** in the review page, or `sorta triage`, moves them:
 
 ```
 ~/Sorta/_To Verify/
@@ -90,12 +114,13 @@ Files that need a look are flagged during analysis. **Set aside** in the review 
   Similar Photos/    smaller or re-saved versions of a photo you also have
   Damaged/           empty, cut short or unreadable
   Low Quality/       very blurry, dark, washed out or tiny photos
+  Chosen by You/     what you set aside yourself
   Undone Copies/     library copies from an undone filing
   What was moved.csv where each file came from and why
 ```
 
-Look through the folders and delete what you do not want in Finder. `sorta triage --dry-run` shows the list first,
-**This one is fine** keeps a file where it is, and **Put back** returns one that was moved.
+Under **Set aside** in the review page, put back what you want to keep and move the rest to the Trash. `sorta triage --dry-run` shows
+the list first, and **Not a problem** keeps a file where it is.
 Approving in bulk skips flagged files.
 
 ## File names
@@ -121,6 +146,9 @@ Portrait, duo and group come from counting faces: one, two, or more people. Corr
 such as `type:group`, `event:wedding` or `person:anna`, then rename.
 
 ## Groups you describe
+
+Every list of groups in the review page ends with **New group…**: it adds a group and chooses it right there. Links such as
+**Edit groups…**, **Name patterns…** and **Make a rule…** open the same settings in a panel beside the item.
 
 The AI sorts by a plain-language description of each group. Under **Groups** in the review page you can add your own
 or reword the built-in ones:
@@ -197,6 +225,30 @@ Some folders only make sense whole. Sorta treats a subfolder as one item, and co
 **Split into files** in the review page takes such an item apart. `--no-auto-folders` turns the detection off for a scan,
 and `--folders` keeps every direct subfolder whole. Folders do not get Finder tags.
 
+## Your own rules
+
+A rule says: files that this search finds get this folder, this name, or both. The first rule that fits wins, and all other files
+follow the general settings. Write rules under **Workflows**, which shows what a rule would do before you add it, or:
+
+```sh
+sorta rules add "type:invoice org:acme" --folder "Flat/{yyyy}" --name "{yyyy}-{mm} {org} {title}"
+sorta rules                          # the list, with the number of files each one fits
+sorta rules remove 1
+```
+
+The folder is inside the library and may have up to five levels. Folders apply to sorting, names also to renaming in place.
+`{org}`, `{place}` and `{type}` are written in lower case, as in the tags; to have `ACME`, write the word itself in the rule.
+
+**Sorta suggests rules** from what you do by hand, and uses none before you accept it:
+
+- When you type names of the same form for two or more files.
+- When you show it a folder that is already in order: read it under **Start**, then choose **Learn from …** under **Workflows**, or run
+  `sorta import <folder>` and `sorta rules learn <folder>`. At least three files must share a habit.
+
+**To another computer:** `sorta workflow export work.json` there, `sorta workflow import work.json` here, or the same under
+**Workflows**. The file holds your rules, groups, name patterns and task settings. It holds no files, tags or faces, but rules and
+groups may name people or companies. Your own rules stay first, unless you add `--replace`.
+
 ## Tags and search
 
 Tags have a facet: `type`, `event`, `topic`, `org`, `person`, `place`, `year`. On macOS they are also written as Finder tags on
@@ -208,6 +260,8 @@ filed files, so Finder can use them. Search covers titles, tags, summaries, syno
 | `"exact phrase"` | the phrase |
 | `org:acme* year:2024` | tags by facet, `*` as wildcard; `tag:x` for any facet |
 | `kind:photo category:travel ext:heic status:applied` | file properties |
+| `type:invoice,receipt` | either of them; the same as `type:invoice type:receipt`, also for `year`, `kind`, `category` and `ext` |
+| `person:anna person:ben` | both together; `person:anna,ben` finds either |
 | `issue:any` | flagged files; also `damaged`, `low-quality`, `similar` |
 | `after:2024-01 before:2024-06` | date range, June included |
 | `-topic:work` | everything except |
