@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0 - 2027-01-01
+
+- **The AI reads one type of file after the other**: documents, photos, videos, then whole folders. Choose under Start which types it
+  reads now. While it reads, you see how many files of each type there are and about how long they take, and can put a type off or take
+  it back. Types that wait have a **Read now** button. In the terminal: `sorta analyze --types document,photo`.
+
 ## 0.4.1 - 2026-12-31
 
 - **Examples of a person are kept apart from your files**, with their own cut-out pictures. Before, they were lost when Sorta dropped a

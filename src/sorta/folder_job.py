@@ -1,6 +1,7 @@
 """The work behind the start page: point at a folder, choose tasks, and Sorta reads that folder in the background.
 
 Each task then has its own list of proposals, which the user can look into, change and carry out."""
+import contextlib
 import shutil
 import sqlite3
 import subprocess
@@ -8,6 +9,7 @@ import sys
 import threading
 import uuid
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 from . import db as store
@@ -18,11 +20,16 @@ from .extract import ExtractError
 TASKS = ("sort", "rename", "clean", "search")
 PLACES = ("Downloads", "Desktop", "Documents", "Pictures")
 CHOOSER_TIMEOUT = 300
+PACE_FROM = 3  # files of a type to time before the time left is worth showing
 PROMPT = "Choose a folder with photos and documents"
 
 
 class Stopped(Exception):
     """The user stopped the work. What is done so far is kept."""
+
+
+class PutOff(Exception):
+    """The user put off the type of file that is being read. The next type goes on."""
 
 
 def places() -> list[dict]:
@@ -82,22 +89,37 @@ class FolderJob:
         self.library = library
         self._lock = threading.Lock()
         self._stop = threading.Event()
-        self._state: dict[str, Any] = dict(running=False, phase="", done=0, total=0, name="", folder="", tasks=[], error="", stopped=False)
+        self._state: dict[str, Any] = dict(running=False, phase="", done=0, total=0, name="", folder="", tasks=[], kinds=_kinds(scan.TYPES), error="", stopped=False)
 
     def _update(self, **fields):
         with self._lock:
             self._state.update(fields)
 
-    def start(self, folder: Path, tasks: list[str], again: bool = False):
-        """Read a folder for these tasks. `again` also re-reads what is known, except what the user corrected."""
+    def start(self, folder: Path, tasks: list[str], again: bool = False, kinds: list[str] | None = None):
+        """Read a folder for these tasks. `again` also re-reads what is known, except what the user corrected.
+
+        Only the types in `kinds` are read now. The others are found and counted, and wait until they are asked for."""
+        now = list(scan.TYPES) if kinds is None else kinds
+        if not now or not set(now) <= set(scan.TYPES):
+            raise ValueError("Choose at least one type of file to read")
         if not tasks or not set(tasks) <= set(TASKS):
             raise ValueError("Choose what Sorta should do")
         with self._lock:
             if self._state["running"]:
                 raise ValueError("Sorta is still reading a folder. Wait for it, or stop it first")
             self._stop.clear()
-            self._state.update(running=True, phase="scan", done=0, total=0, name="", folder=str(folder), tasks=[t for t in TASKS if t in tasks], error="", stopped=False)
+            self._state.update(running=True, phase="scan", done=0, total=0, name="", folder=str(folder), tasks=[t for t in TASKS if t in tasks],
+                               kinds=_kinds(now), error="", stopped=False)
         threading.Thread(target=self._run, args=(folder, "sort" in tasks, again), daemon=True).start()
+
+    def set_kind(self, kind: str, on: bool):
+        """Put off a type of file while a folder is read, or take it back. The file being read is finished first."""
+        with self._lock:
+            if not self._state["running"] or self._state["phase"] == "end":
+                raise ValueError("The reading has already ended")
+            if kind not in scan.TYPES:
+                raise ValueError("Choose at least one type of file to read")
+            self._kind(kind)["on"] = on
 
     def stop(self):
         self._stop.set()
@@ -107,6 +129,57 @@ class FolderJob:
         if self._stop.is_set():
             raise Stopped
 
+    def _kind(self, kind: str) -> dict[str, Any]:
+        return next(k for k in self._state["kinds"] if k["kind"] == kind)
+
+    def _next(self, waiting: dict[str, set[int]]) -> str:
+        """The type to read now. Empty at the end, after which none can be taken back."""
+        with self._lock:
+            kind = next((k["kind"] for k in self._state["kinds"] if k["on"] and waiting[k["kind"]]), "")
+            self._state.update(phase="analyze" if kind else "end", kind=kind, name="")
+            return kind
+
+    def _read(self, db, inside: set[int], again: bool, sorting: bool):
+        """Read one type of file after the other. The choice of types can change after every file."""
+        waiting = _to_read(db, inside, again, sorting)
+        with self._lock:
+            for k in self._state["kinds"]:
+                k["total"] = len(waiting[k["kind"]])
+        while kind := self._next(waiting):
+            _queue(db, waiting[kind])
+            with contextlib.suppress(PutOff):
+                self._read_kind(db, kind, waiting[kind])
+
+    def _read_kind(self, db, kind: str, ids: set[int]):
+        clock = None
+
+        def progress(n, total, f):
+            nonlocal clock
+            if f:
+                ids.discard(f["id"])
+            now = monotonic()
+            with self._lock:
+                k = self._kind(kind)
+                k["done"] = k["total"] - len(ids)
+                if clock is not None:  # the first file also waits for the model to start
+                    k["timed"] += 1
+                    k["seconds"] += now - clock
+                clock, on = now, k["on"]
+            self._step(name=f["name"] if f else "")
+            if not on:
+                raise PutOff
+
+        analyze(db, self.library / ".sorta", only=ids, progress=progress)
+        ids.clear()  # also those that left the catalogue meanwhile
+        with self._lock:
+            self._kind(kind)["done"] = self._kind(kind)["total"]
+
+    def _remember_pace(self, db):
+        with self._lock:
+            timed = {k["kind"]: k["seconds"] / k["timed"] for k in self._state["kinds"] if k["timed"] >= PACE_FROM}
+        if timed:
+            store.save_setting(db, "pace", dict(model=llm.current(), seconds=_pace(db) | timed))
+
     def _run(self, folder: Path, sorting: bool, again: bool):
         end: dict[str, Any] = {}
         db = store.connect(self.library / ".sorta")
@@ -114,10 +187,11 @@ class FolderJob:
             llm.check()  # before the scan, so that a missing model is said at once
             scan.scan(db, [folder], self.library, progress=lambda n: self._step(done=n))
             inside = scan.inside(db, [folder])
-            self._step(phase="analyze", done=0, total=0)
-            _queue_again(db, inside, again, sorting)
-            analyze(db, self.library / ".sorta", only=inside,
-                    progress=lambda n, total, f: self._step(done=n, total=total, name=f["name"] if f else ""))
+            self._step(done=0)
+            try:
+                self._read(db, inside, again, sorting)
+            finally:
+                self._remember_pace(db)
         except Stopped:
             end = dict(stopped=True)
         except (llm.LLMUnavailable, ExtractError, ValueError, OSError, sqlite3.Error) as e:
@@ -133,18 +207,39 @@ class FolderJob:
 
     def snapshot(self, db) -> dict:
         with self._lock:
-            state = dict(self._state)
+            state: dict[str, Any] = dict(self._state) | dict(kinds=[dict(k) for k in self._state["kinds"]])
+        known = _pace(db)
+        for k in state["kinds"]:
+            timed, seconds = k.pop("timed"), k.pop("seconds")
+            k["pace"] = seconds / timed if timed >= PACE_FROM else known.get(k["kind"], 0)  # seconds for one file, 0 if not known yet
         if state["folder"] and not state["running"]:
             state["found"] = summary(db, Path(state["folder"]))
         return state
 
 
-def _queue_again(db, inside: set[int], everything: bool, sorting: bool):
-    """Have items read again: all on request, otherwise those sorted into groups that have changed since."""
+def _kinds(on) -> list[dict[str, Any]]:
+    return [dict(kind=kind, on=kind in on, done=0, total=0, timed=0, seconds=0.0) for kind in scan.TYPES]
+
+
+def _pace(db) -> dict[str, float]:
+    """Seconds for one file of each type, as measured in earlier runs with the model in use."""
+    saved = store.setting(db, "pace", {})
+    return saved["seconds"] if saved and saved["model"] == llm.current() else {}
+
+
+def _to_read(db, inside: set[int], everything: bool, sorting: bool) -> dict[str, set[int]]:
+    """What the AI has to read, by type. Of what it has read before: all on request, otherwise items sorted into groups that have changed since."""
     now = fingerprint(groups.Groups(db))
-    for f in db.execute("SELECT id, read_with FROM files WHERE status='analyzed' AND edited=0").fetchall():
-        if f["id"] in inside and (everything or sorting and f["read_with"] and f["read_with"] != now):
-            db.execute("UPDATE files SET status='pending' WHERE id=?", (f["id"],))
+    found: dict[str, set[int]] = {kind: set() for kind in scan.TYPES}
+    for f in db.execute("SELECT id, kind, status, read_with FROM files WHERE status IN ('pending','error') OR status='analyzed' AND edited=0"):
+        if f["id"] in inside and (f["status"] != "analyzed" or everything or sorting and f["read_with"] and f["read_with"] != now):
+            found[f["kind"]].add(f["id"])
+    return found
+
+
+def _queue(db, ids: set[int]):
+    """Have known items read again, except what the user has decided or corrected meanwhile. Done type by type, so that the others stay usable."""
+    db.executemany("UPDATE files SET status='pending' WHERE id=? AND status='analyzed' AND edited=0", [(i,) for i in ids])
     db.commit()
 
 
@@ -222,10 +317,10 @@ def file_chosen(db, library: Path, folder: Path, ids: set[int], move: bool, prog
 def summary(db, folder: Path) -> dict:
     """What the catalogue knows about the files of a folder."""
     ids = scan.inside(db, [folder])
-    found: dict[str, Any] = dict(total=len(ids), waiting=0, confident=0, flagged=0, failed=0, unread=0, earlier=0, outdated=0, models=[])
+    found: dict[str, Any] = dict(total=len(ids), waiting=0, confident=0, flagged=0, failed=0, unread={}, earlier=0, outdated=0, models=[])
     readers = set()
     now = fingerprint(groups.Groups(db))
-    for f in db.execute("SELECT id, status, confidence, issue, read_with, edited, analyzer FROM files"):
+    for f in db.execute("SELECT id, kind, status, confidence, issue, read_with, edited, analyzer FROM files"):
         if f["id"] not in ids:
             continue
         if f["status"] == "missing":
@@ -237,7 +332,8 @@ def summary(db, folder: Path) -> dict:
         found["earlier"] += f["status"] == "analyzed" and not f["read_with"] and not f["edited"]  # by an older version
         found["outdated"] += f["status"] == "analyzed" and bool(f["read_with"]) and f["read_with"] != now and not f["edited"]
         found["failed"] += f["status"] == "error"
-        found["unread"] += f["status"] == "pending"
+        if f["status"] == "pending":
+            found["unread"][f["kind"]] = found["unread"].get(f["kind"], 0) + 1
         if f["status"] == "analyzed" and not f["edited"]:
             readers.add(f["analyzer"])
     found["models"] = sorted(readers - {""})  # without files that no model can read

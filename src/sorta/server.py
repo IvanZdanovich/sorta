@@ -487,7 +487,11 @@ def make_server(library: Path, port=0):
                 return self.reply(file_items(lambda report: organize.apply(
                     db, library, body.get("move") is True, set(search.ids(db, text(body, "q"))) if "q" in body else None, report)))
             if path == "/api/start":
-                reading.start(folder_job.source_folder(text(body, "folder", ""), library), text_list(body, "tasks"), body.get("again") is True)
+                reading.start(folder_job.source_folder(text(body, "folder", ""), library), text_list(body, "tasks"), body.get("again") is True,
+                              text_list(body, "kinds") if "kinds" in body else None)
+                return self.reply(start_page(db))
+            if path == "/api/start/kind":
+                reading.set_kind(text(body, "kind"), body.get("on") is True)
                 return self.reply(start_page(db))
             if path == "/api/start/stop":
                 reading.stop()

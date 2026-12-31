@@ -14,7 +14,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from unittest import mock
 
-from sorta import analyze, faces, folder_job, llama, llm, names, organize, rules, safety, scan, server
+from sorta import analyze, extract, faces, folder_job, llama, llm, names, organize, rules, safety, scan, server
 from sorta import db as store
 
 HAVE_PLAYWRIGHT = all(importlib.util.find_spec(name) for name in ("playwright", "axe_playwright_python"))
@@ -1376,6 +1376,64 @@ class StartTest(PageTest):
         with mock.patch.object(llm, "check", side_effect=llm.LLMUnavailable("Ollama is not reachable")):
             self.button("Read this folder").click()
             self.expect_text("#r-notes", "Ollama is not reachable")
+
+    def test_types_of_file_are_planned_put_off_and_read_later(self):
+        from playwright.sync_api import expect
+        gate = threading.Semaphore(0)  # lets the AI finish one file at a time
+        self.addCleanup(gate.release, 50)
+        ask = llm.ask
+        self.enterContext(mock.patch.object(llm, "ask", lambda *a: (gate.acquire(timeout=10), ask(*a))[1]))
+        self.enterContext(mock.patch.object(analyze, "extract", lambda *a: extract.Extracted(text="Invoice 2024-03-12 ACME")))
+        self.files("a.txt", "b.txt", "c.jpg", "d.jpg", "e.mp4", "f.mp4")
+        page = self.open()
+        plan = page.locator("#s-kinds")
+        plan.get_by_role("checkbox", name="Videos").uncheck()  # not now, decided before the start
+        self.begin("Tag for search")
+        self.expect_text("#w-title", "Reading documents: 0 of 2")
+        expect(plan.get_by_role("checkbox", name="Photos")).to_be_disabled()  # the boxes beside the progress count now
+        now = page.locator("#w-kinds")
+        self.assertEqual([t for t in now.locator("label:visible").all_inner_texts()],
+                         ["Documents\n0 of 2 read", "Photos\n2 found, next", "Videos\n2 found, for later"])
+        AccessibilityTest.scan(self, "reading by type")
+        now.get_by_role("checkbox", name="Photos").uncheck()  # put off while the documents are read
+        expect(now).to_contain_text("Photos2 found, for later")
+        expect(plan.get_by_role("checkbox", name="Photos")).not_to_be_checked()
+        gate.release(2)
+        expect(page.locator("#r-notes")).to_contain_text(re.compile("2 photos not read yet.*2 videos not read yet"))
+        self.expect_text("#msg", "Sorta has read the types you chose")
+        self.expect_text("#r-tabs", "Tag for search (2)")
+        gate.release(2)
+        self.button("Read photos now").click()
+        self.expect_text("#r-tabs", "Tag for search (4)")
+        expect(self.button("Read photos now")).to_have_count(0)
+        expect(self.button("Read videos now")).to_be_visible()
+        expect(plan.get_by_role("checkbox", name="Photos")).to_be_checked()
+        page.reload()
+        expect(plan.get_by_role("checkbox", name="Videos")).not_to_be_checked()  # still waits
+        expect(plan.get_by_role("checkbox", name="Documents")).to_be_checked()
+
+    def test_a_type_can_be_chosen_again_and_at_least_one_is_needed(self):
+        gate = threading.Semaphore(0)
+        self.addCleanup(gate.release, 50)
+        ask = llm.ask
+        self.enterContext(mock.patch.object(llm, "ask", lambda *a: (gate.acquire(timeout=10), ask(*a))[1]))
+        self.enterContext(mock.patch.object(analyze, "extract", lambda *a: extract.Extracted(text="Invoice 2024-03-12 ACME")))
+        self.files("a.txt", "b.jpg")
+        page = self.open(size=NARROW)
+        boxes = page.locator("#s-kinds input").all()
+        for box in boxes:
+            box.uncheck()
+        self.begin("Tag for search")
+        self.expect_text("#msg", "Choose at least one type of file to read")
+        boxes[0].check()
+        self.button("Read this folder").click()
+        self.expect_text("#w-kinds", "Photos1 found, for later")
+        page.locator("#w-kinds").get_by_role("checkbox", name="Photos").check()
+        self.expect_text("#w-kinds", "Photos1 found, next")
+        self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), page.viewport_size["width"])
+        gate.release(2)
+        self.expect_text("#r-tabs", "Tag for search (2)")
+        self.assertEqual(self.count("pending"), 0)
 
     def test_support_link(self):
         link = self.open().get_by_role("link", name="Buy me a coffee")

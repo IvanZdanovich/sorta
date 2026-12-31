@@ -12,6 +12,7 @@ KINDS = {
     "video": "mov mp4 m4v 3gp avi mkv webm mpg mpeg mts",
     "document": "pdf doc docx rtf odt txt md csv xlsx pptx html htm",
 }
+TYPES = ("document", "photo", "video", "folder")  # the order in which the AI reads them: quick ones first
 EXT_KIND = {ext: kind for kind, exts in KINDS.items() for ext in exts.split()}
 SKIP_DIRS = {"node_modules", "__pycache__", "venv"}
 PACKAGE_EXTS = {".app", ".photoslibrary", ".bundle", ".framework", ".xcodeproj", ".fcpbundle",

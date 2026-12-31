@@ -349,12 +349,13 @@ def analyze_one(db, f, state: Path, helper: MediaHelper, use_llm=True, engine=No
     db.commit()
 
 
-def analyze(db, state: Path, use_llm=True, limit=None, progress=lambda *a: None, only: set[int] | None = None) -> dict:
-    """Analyze what is waiting: everything, or only the items in `only`."""
+def analyze(db, state: Path, use_llm=True, limit=None, progress=lambda *a: None, only: set[int] | None = None, kinds=scanner.TYPES) -> dict:
+    """Analyze what is waiting, one type of file after the other: everything, or only the items in `only` and the types in `kinds`."""
     if use_llm:
         llm.check()
-    ids = [r["id"] for r in db.execute(
-        "SELECT id FROM files WHERE status IN ('pending','error') ORDER BY id") if only is None or r["id"] in only][:limit]
+    waiting = [r for r in db.execute("SELECT id, kind FROM files WHERE status IN ('pending','error') ORDER BY id")
+               if r["kind"] in kinds and (only is None or r["id"] in only)]
+    ids = [r["id"] for r in sorted(waiting, key=lambda r: scanner.TYPES.index(r["kind"]))][:limit]
     counts = dict(analyzed=0, failed=0)
     helper = MediaHelper()
     engine = faces.Engine() if faces.ready() else None
