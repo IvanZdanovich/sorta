@@ -126,6 +126,11 @@ class FolderJob:
             db.close()
             self._update(running=False, **end)
 
+    @property
+    def running(self) -> bool:
+        with self._lock:
+            return bool(self._state["running"])
+
     def snapshot(self, db) -> dict:
         with self._lock:
             state = dict(self._state)
@@ -202,7 +207,7 @@ def proposals(db, library: Path, folder: Path, task: str) -> list[dict]:
     if task == "search":
         inside = scan.inside(db, [folder])
         return [row(f, f["id"], f["name"], tags=[name for _, name in store.get_tags(db, f["id"])]) for f in db.execute(
-            "SELECT * FROM files WHERE status NOT IN ('pending','error') ORDER BY date DESC, id DESC").fetchall() if f["id"] in inside]
+            "SELECT * FROM files WHERE status NOT IN ('pending','error','missing') ORDER BY date DESC, id DESC").fetchall() if f["id"] in inside]
     raise ValueError("Choose what Sorta should do")
 
 
@@ -222,6 +227,9 @@ def summary(db, folder: Path) -> dict:
     now = fingerprint(groups.Groups(db))
     for f in db.execute("SELECT id, status, confidence, issue, read_with, edited, analyzer FROM files"):
         if f["id"] not in ids:
+            continue
+        if f["status"] == "missing":
+            found["total"] -= 1
             continue
         found["waiting"] += f["status"] == "analyzed"
         found["confident"] += f["status"] == "analyzed" and f["confidence"] == "high" and not f["issue"]

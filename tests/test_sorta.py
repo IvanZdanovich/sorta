@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 import unittest
 import urllib.error
 import urllib.parse
@@ -22,7 +23,7 @@ from unittest import mock
 from sorta import cli
 from sorta import db as store
 from sorta import extract as extractor
-from sorta import faces, finder, folder_job, llama, llm, organize, quality, safety, scan, search, server
+from sorta import faces, finder, folder_job, llama, llm, organize, people, quality, rules, safety, scan, search, server
 from sorta.analyze import analyze, choose_date, cross_check, original_title
 from sorta import groups as grouping
 from sorta import names
@@ -1012,7 +1013,7 @@ class FacesTest(Base):
         faces.answer(self.db, [b], "release")
         self.assertIsNone(self.person(b))
         entry = faces.overview(self.db)["people"][0]
-        self.assertEqual((entry["ids"], entry["counter"]), ([a], 0))
+        self.assertEqual((len(entry["ids"]), entry["examples"], entry["counter"]), (1, 1, 0))
         self.assertEqual([x["label"] for x in faces.in_file(self.db, 1)], ["user", ""])
 
     def test_groups_and_removed_tags(self):
@@ -1023,6 +1024,92 @@ class FacesTest(Base):
         organize.edit(self.db, 1, {"tags": []})
         faces.rematch(self.db)
         self.assertEqual(store.get_tags(self.db, 1), [])
+
+
+    def crops(self, place):
+        return sorted(p.read_bytes() for p in (self.lib / ".sorta" / place).glob("*.jpg"))
+
+    def cut(self, face_id):
+        (self.lib / ".sorta/faces").mkdir(exist_ok=True)
+        (self.lib / f".sorta/faces/{face_id}.jpg").write_bytes(b"crop %d" % face_id)
+        return face_id
+
+    def test_examples_outlive_the_photo_they_came_from(self):
+        a, b = self.cut(self.face(1)), self.cut(self.face(1, 0.1))
+        faces.answer(self.db, [a, b], "name", "Anna")
+        self.assertEqual(self.crops("people"), [b"crop 1", b"crop 2"])
+        store.delete_file(self.db, 1)
+        for crop in (self.lib / ".sorta/faces").glob("*.jpg"):
+            crop.unlink()
+        self.put("b.txt", INVOICE + "other")
+        self.ingest()
+        new = self.face(1, 0.05)
+        self.db.execute("UPDATE faces SET file_id=(SELECT max(id) FROM files)")
+        faces.rematch(self.db)
+        self.assertEqual(self.person(new), "Anna")
+        entry = faces.overview(self.db)["people"][0]
+        self.assertEqual((entry["name"], entry["examples"], len(entry["ids"])), ("Anna", 2, 2))
+        self.assertEqual(self.crops("people"), [b"crop 1", b"crop 2"])
+        self.assertNotIn(str(self.src), str([tuple(x) for x in self.db.execute("SELECT name, source FROM people")]))
+
+    def test_an_example_is_kept_once_and_taken_out_with_its_picture(self):
+        a = self.cut(self.face(1))
+        for _ in range(2):
+            faces.answer(self.db, [a], "name", "Anna")
+        example, = faces.overview(self.db)["people"][0]["ids"]
+        faces.take_out(self.db, [example])
+        self.assertEqual((self.crops("people"), self.db.execute("SELECT count(*) FROM people").fetchone()[0]), ([], 0))
+        self.assertEqual((self.person(a), faces.in_file(self.db, 1)[0]["label"]), (None, ""))
+        self.assertEqual(self.crops("faces"), [b"crop 1"])  # the face itself is still found in the photo
+
+    def test_another_answer_replaces_the_example(self):
+        a = self.cut(self.face(1))
+        faces.answer(self.db, [a], "name", "Anna")
+        faces.answer(self.db, [a], "name", "Maria")
+        self.assertEqual({tuple(x) for x in self.db.execute("SELECT name, negative FROM people")}, {("Anna", 1), ("Maria", 0)})
+        faces.answer(self.db, [a], "name", "Anna")
+        self.assertEqual({tuple(x) for x in self.db.execute("SELECT name, negative FROM people")}, {("Anna", 0), ("Maria", 1)})
+        faces.forget(self.db, "Anna")
+        faces.forget(self.db, "Maria")
+        self.assertEqual(self.crops("people"), [])
+
+    def test_examples_of_an_earlier_version_are_moved_over_once(self):
+        a = self.cut(self.face(1))
+        self.db.execute("UPDATE faces SET person='Anna', label='user'")
+        self.db.execute("INSERT INTO people(name,source,vector,negative) VALUES('Anna','face 7',?,1)", (self.np.ones(128, "float32").tobytes(),))
+        self.db.execute("INSERT INTO people(name,source,vector) VALUES('Ben','/somewhere/People/Ben/1.jpg',?)", (self.np.ones(128, "float32").tobytes(),))
+        self.db.execute("DELETE FROM settings WHERE key='examples_apart'")
+        self.db.commit()
+        for _ in range(2):
+            store.connect(self.lib / ".sorta").close()
+        rows = [tuple(x) for x in self.db.execute("SELECT name, source, negative FROM people ORDER BY id")]
+        self.assertEqual(rows, [("Anna", "photo", 1), ("Ben", "folder", 0), ("Anna", "photo", 0)])
+        self.assertEqual(self.crops("people"), [b"crop 1"])
+        faces.answer(self.db, [a], "release")
+        self.assertEqual(self.crops("people"), [])
+
+    def test_learning_from_a_folder_needs_the_folder_only_once(self):
+        folder = self.root / "People"
+        (folder / "Anna").mkdir(parents=True)
+        vectors = {}
+        for n in range(2):
+            v = self.np.zeros(128, "float32")
+            v[n] = 1
+            vectors[f"{n}.jpg"] = v
+            (folder / f"Anna/{n}.jpg").write_bytes(b"photo")
+        engine = mock.Mock(stills=lambda path, *a: [(vectors[path.name], b"cut " + path.name.encode())])
+        for _ in range(2):  # again, without doubling them
+            faces.learn(self.db, folder, self.lib / ".sorta", None, engine)
+        self.assertEqual(self.crops("people"), [b"cut 0.jpg", b"cut 1.jpg"])
+        for path in (folder / "Anna").iterdir():
+            path.unlink()
+        faces.learn(self.db, folder, self.lib / ".sorta", None, engine)
+        self.assertEqual(faces.overview(self.db)["people"][0]["examples"], 2)
+        (folder / "Anna/not").mkdir()
+        (folder / "Anna/not/1.jpg").write_bytes(b"photo")
+        faces.learn(self.db, folder, self.lib / ".sorta", None, engine)
+        entry = faces.overview(self.db)["people"][0]
+        self.assertEqual((entry["examples"], entry["counter"]), (1, 1))  # moved to "not", so no longer an example
 
 
 class ForgetWithoutFacePackageTest(Base):
@@ -1041,6 +1128,8 @@ class ForgetWithoutFacePackageTest(Base):
         for face_id, person, label in ((1, "Anna", "user"), (2, "Ben", ""), (3, None, "")):
             self.db.execute("INSERT INTO faces(id,file_id,vector,person,label) VALUES(?,1,?,?,?)", (face_id, vector, person, label))
             (self.crops / f"{face_id}.jpg").write_bytes(b"crop")
+        (self.lib / ".sorta/people").mkdir(exist_ok=True)
+        (self.lib / ".sorta/people/1.jpg").write_bytes(b"crop")
         self.db.executemany("INSERT INTO people(name,source,vector) VALUES(?,'x',?)", [("Anna", vector), ("Ben", vector)])
         store.set_tags(self.db, 1, [("topic", "garden"), ("person", "anna"), ("person", "ben"), ("person", "typed-by-hand")])
         self.db.commit()
@@ -1058,6 +1147,7 @@ class ForgetWithoutFacePackageTest(Base):
         self.assertEqual(self.forget("--everyone"), (0, "Forgotten\n"))
         self.assertEqual(self.left(), ([], [], ["typed-by-hand"]))
         self.assertEqual(list(self.crops.iterdir()), [])
+        self.assertEqual(list((self.lib / ".sorta/people").glob("*")), [])
         self.assertIn(("topic", "garden"), store.get_tags(self.db, 1))
 
     def test_one_person(self):
@@ -1069,6 +1159,161 @@ class ForgetWithoutFacePackageTest(Base):
         self.assertEqual(code, 1)
         self.assertIn("exact name", out)
         self.assertEqual(self.left()[0], ["Anna", "Ben"])
+
+class RenamePersonTest(Base):
+    """A new name for a person reaches everything that uses the old one. Needs no face package."""
+
+    def setUp(self):
+        super().setUp()
+        missing = mock.patch.dict(sys.modules, numpy=None, cv2=None)
+        missing.start()
+        self.addCleanup(missing.stop)
+        names.save_pattern(self.db, "document", "{yyyy}_{who}_{title}_{type}")
+
+    def item(self, name="a.txt", person="Anna", label="user", vector=b"\1" * 512, text=None):
+        self.put(name, text or f"{INVOICE} {name}")
+        self.ingest()
+        file_id = self.db.execute("SELECT file_id FROM paths WHERE path=?", (str(self.src / name),)).fetchone()[0]
+        self.db.execute("INSERT INTO faces(file_id,vector,person,label) VALUES(?,?,?,?)", (file_id, vector, person, label))
+        store.set_tags(self.db, file_id, [*store.get_tags(self.db, file_id), ("person", person.lower())])
+        store.reindex(self.db, file_id)
+        self.db.commit()
+        return file_id
+
+    def file(self):
+        self.approve()
+        self.assertEqual(organize.apply(self.db, self.lib)["errors"], [])
+
+    def filed(self, file_id):
+        return Path(store.get(self.db, file_id)["library_path"])
+
+    def tagged(self, query):
+        return search.matching(self.db, query)
+
+    def test_faces_examples_tags_and_search_get_the_new_name(self):
+        i = self.item()
+        self.db.execute("INSERT INTO people(name,source,vector,negative) VALUES('Anna','face 9',x'00',1)")
+        self.db.execute("INSERT INTO faces(file_id,vector,guess) VALUES(?,x'02','Anna')", (i,))
+        self.db.commit()
+        people.rename(self.db, self.lib, "Anna", "  Anna   Maria ")
+        self.assertEqual([tuple(r) for r in self.db.execute("SELECT person, guess FROM faces ORDER BY id")], [("Anna Maria", None), (None, "Anna Maria")])
+        self.assertEqual([r[0] for r in self.db.execute("SELECT name FROM people")], ["Anna Maria"])  # what No taught stays
+        self.assertEqual((self.tagged("person:anna-maria"), self.tagged("person:anna")), ({i}, set()))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM fts WHERE fts MATCH 'tags:maria'").fetchone()[0], 1)
+
+    def test_a_tag_the_user_removed_does_not_come_back(self):
+        i = self.item()
+        organize.edit(self.db, i, {"tags": [("topic", "garden")]})
+        people.rename(self.db, self.lib, "Anna", "Maria")
+        self.assertEqual(store.get_tags(self.db, i), [("topic", "garden")])
+
+    def test_rules_follow(self):
+        self.item()
+        rules.save(self.db, [{"when": when, "folder": "Family"} for when in (
+            'person:anna type:invoice', '-person:Anna,ben org:acme', 'person:"Anna" year:2024', "tag:anna", "anna person:annabel")])
+        people.rename(self.db, self.lib, "Anna", "Maria")
+        self.assertEqual([r["when"] for r in rules.load(self.db)], [
+            'person:maria type:invoice', '-person:maria,ben org:acme', 'person:maria year:2024', "tag:maria", "anna person:annabel"])
+
+    def test_files_named_after_the_person_are_renamed_and_undo_restores_them(self):
+        i = self.item()
+        self.file()
+        before = self.filed(i)
+        self.assertIn("Anna", before.name)
+        found = people.plan(self.db, self.lib, "Anna", "Maria")
+        self.assertEqual([(f["old"], f["new"]) for f in found["files"]], [(before.name, before.name.replace("Anna", "Maria"))])
+        self.assertTrue(before.is_file())
+        self.assertEqual(self.tagged("person:anna"), {i})  # a plan changes nothing
+        done = people.rename(self.db, self.lib, "Anna", "Maria")
+        self.assertEqual((done["renamed"], done["errors"]), (1, []))
+        self.assertEqual((before.exists(), self.filed(i)), (False, before.with_name(before.name.replace("Anna", "Maria"))))
+        organize.undo(self.db, self.lib)
+        self.assertEqual((before.is_file(), self.filed(i)), (True, before))
+
+    def test_originals_that_sorta_named_follow_and_other_files_do_not(self):
+        i, other = self.item(), self.item("anna own name.txt")
+        first = self.src / "a.txt"
+        organize.rename_originals(self.db, self.src, {str(first)})
+        named = organize.sources(self.db, i)[0]
+        self.assertIn("Anna", named.name)
+        self.assertEqual(people.rename(self.db, self.lib, "Anna", "Maria")["renamed"], 1)
+        self.assertEqual([p.name for p in organize.sources(self.db, i)], [named.name.replace("Anna", "Maria")])
+        self.assertEqual(organize.sources(self.db, other), [self.src / "anna own name.txt"])
+
+    def test_the_folder_of_the_person_follows(self):
+        organize.save_layout(self.db, "person")
+        i = self.item()
+        self.file()
+        self.assertEqual(self.filed(i).parent, self.lib / "Anna")
+        found = people.plan(self.db, self.lib, "Anna", "Maria")["files"]
+        done = people.rename(self.db, self.lib, "Anna", "Maria")
+        self.assertEqual((done["renamed"], done["errors"]), (1, []))  # one file, though both its folder and name changed
+        self.assertEqual((self.filed(i).parent, self.filed(i).is_file(), (self.lib / "Anna").exists()), (self.lib / "Maria", True, False))
+        self.assertEqual((found[0]["new"], found[0]["folder"]), (self.filed(i).name, str(self.lib / "Maria")))
+        organize.undo(self.db, self.lib)
+        self.assertEqual((self.filed(i).parent, self.filed(i).is_file()), (self.lib / "Anna", True))
+
+    def test_files_can_keep_their_names(self):
+        i = self.item()
+        self.file()
+        before = self.filed(i)
+        self.assertEqual(people.rename(self.db, self.lib, "Anna", "Maria", files=False)["renamed"], 0)
+        self.assertTrue(before.is_file())
+        self.assertEqual(self.tagged("person:maria"), {i})
+
+    def test_a_name_in_use_joins_two_people_only_on_request(self):
+        a, b = self.item(vector=b"\1" * 512), self.item("b.txt", "Ben", vector=b"\2" * 512)
+        self.db.execute("INSERT INTO people(name,source,vector,negative) VALUES('Ben','face 1',?,1)", (b"\1" * 512,))
+        self.db.commit()
+        self.assertEqual(people.plan(self.db, self.lib, "Anna", "ben")["joins"], "Ben")
+        with self.assertRaisesRegex(ValueError, "already"):
+            people.rename(self.db, self.lib, "Anna", "ben")
+        self.assertEqual(self.tagged("person:anna"), {a})
+        people.rename(self.db, self.lib, "Anna", "ben", merge=True)
+        self.assertEqual((self.tagged("person:ben"), {r[0] for r in self.db.execute("SELECT person FROM faces")}), ({a, b}, {"Ben"}))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM people WHERE negative=1").fetchone()[0], 0)  # "not Ben" no longer holds
+
+    def test_the_spelling_can_be_corrected(self):
+        i = self.item(person="anna")
+        found = people.plan(self.db, self.lib, "anna", "Anna")
+        self.assertEqual((found["joins"], found["files"]), ("", []))
+        people.rename(self.db, self.lib, "anna", "Anna")
+        self.assertEqual((self.db.execute("SELECT person FROM faces").fetchone()[0], self.tagged("person:anna")), ("Anna", {i}))
+
+    def test_wrong_names_change_nothing(self):
+        i = self.item()
+        for old, new, why in (("Anna", " ", "Type a name"), ("Anna", "!!", "Type a name"), ("Nobody", "Maria", "nobody called"), ("Anna", "Anna", "already")):
+            with self.subTest(old=old, new=new), self.assertRaisesRegex(ValueError, f"(?i){why}"):
+                people.rename(self.db, self.lib, old, new)
+        self.assertEqual(self.tagged("person:anna"), {i})
+
+    def test_a_folder_with_examples_is_pointed_out(self):
+        self.item()
+        examples = self.lib / "People/Anna"
+        examples.mkdir(parents=True)
+        self.db.execute("INSERT INTO people(name,source,vector) VALUES('Anna','folder',x'00')")
+        self.db.commit()
+        self.assertEqual(people.rename(self.db, self.lib, "Anna", "Maria")["examples"], str(examples))
+
+
+class FaceSetupTest(Base):
+    """Turning face recognition on, without installing or downloading anything."""
+
+    def test_the_package_is_the_one_of_the_faces_extra(self):
+        extras = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text())["project"]["optional-dependencies"]
+        self.assertEqual(extras["faces"], [faces.PACKAGE])
+
+    def test_the_package_goes_only_into_an_environment_of_its_own(self):
+        with mock.patch.object(faces.shutil, "which", return_value="/bin/uv"), mock.patch.object(sys, "base_prefix", "/usr"), mock.patch.object(sys, "prefix", "/tool"):
+            self.assertEqual(faces.installer(), ["/bin/uv", "pip", "install", "--python", sys.executable, faces.PACKAGE])
+            with mock.patch.object(sys, "prefix", "/usr"):  # the Python of the system
+                self.assertIsNone(faces.installer())
+
+    def test_a_failed_installation_says_why(self):
+        failed = subprocess.CompletedProcess([], 1, "", "Resolving\nNo network\n")
+        with mock.patch.object(faces, "has_package", return_value=False), mock.patch.object(faces, "installer", return_value=["uv"]), \
+                mock.patch.object(faces.subprocess, "run", return_value=failed), self.assertRaisesRegex(faces.ExtractError, "could not be installed: No network"):
+            faces.install()
 
 
 class SearchTest(Base):

@@ -9,7 +9,7 @@ Needs Python 3.11+ and [llama.cpp](https://github.com/ggml-org/llama.cpp). On ma
 
 ```sh
 brew install llama.cpp                # on Linux, see the llama.cpp page
-git clone --branch v0.4.0 https://github.com/IvanZdanovich/sorta.git && cd sorta
+git clone --branch v0.4.1 https://github.com/IvanZdanovich/sorta.git && cd sorta
 uv tool install .
 sorta ai --download                   # the model, Gemma 4 E4B, 5.2 GB
 sorta doctor
@@ -98,12 +98,17 @@ The one way to delete is **Move originals to Trash…**, and only you can start 
 - **With another copy**, such as the library file: the original goes only after Sorta has read that copy again and found it identical.
 - **Without another copy**: these go only when you tick their box.
 
+Only the files you chose go. A chosen item stands for one file: its identical copies in other places stay, unless you tick the box for
+them. In the details of an item with several copies, each copy has its own **To Trash…** button.
+
 Undo puts them back until you empty the Trash, and Finder's **Put Back** works too. An original that changed since Sorta read it stays.
 On a disk without a Trash, such as some network drives, files stay as well.
 
 In all other work, files are renamed into place and never replace another file. Each move is recorded
 before it happens, so an interrupted one can still be undone. The single exception is a move to another disk:
 the original goes only after its copy is flushed and both sides are hashed again.
+Files that you delete, rename or move in the Finder leave the lists when you return to the page, and are listed under **Not found**. Sorta
+keeps what it knows about them: an item comes back when its file or disk does, or when you read the folder it is in now.
 This is not a backup: keep Time Machine or similar for disk failure and for what you delete yourself.
 
 Files that need a look are listed under **Problems**. **Problems > Set aside problems and copies** in the review page, or `sorta triage`, moves them:
@@ -166,11 +171,15 @@ You can also change the group of a single filed item in its details.
 
 ## Family members (optional)
 
+Open **People (faces)** in the review page and choose **Turn on**. Sorta adds the OpenCV package, downloads two small models (39 MB) and
+finds the faces in the photos it knows. The same in the terminal:
+
 ```sh
 uv tool install ".[faces]" --force
-sorta faces setup                    # downloads two small models (39 MB), then finds faces
-sorta review                         # open People
+sorta faces setup
 ```
+
+When you update Sorta, install it with `".[faces]"` instead of `.`; otherwise the package is removed, and you turn it on again.
 
 **Examples.** Sorta groups similar faces from your own photos; type a name once per group. Five to ten varied
 faces per person work best (light, angle, glasses, age). For children add examples from different ages.
@@ -182,6 +191,10 @@ which is what separates siblings and other look-alikes.
 click **Mark a face that was missed** and draw a box around the head. Boxes without a clear face are refused, because
 they would spoil the examples. Under People you can open a person's examples and take out poor ones.
 
+**Rename a person** with **Rename…** beside their name under People. Their faces, examples and tags and your rules get the new name.
+Files and folders that Sorta named after the person follow, once you confirm the list; Undo restores the old file names, but not the person's.
+Names you typed for files stay. If the name belongs to someone else already, Sorta asks before it joins the two, which cannot be undone.
+
 You can also use folders, then run `sorta faces learn`. Each picture must show exactly one face:
 
 ```
@@ -189,7 +202,11 @@ You can also use folders, then run `sorta faces learn`. Each picture must show e
 ~/Sorta/People/Anna/not/    people often mistaken for Anna
 ```
 
-Names become `person:` tags. Faces are stored only in the library's `.sorta` folder.
+**Examples are kept apart from your files.** What Sorta learned about a person, with the cut-out faces, is stored in the library's
+`.sorta` folder (`sorta.db` and `people/`). You can delete, move or edit the photos, or empty the `People` folder after learning, and
+Sorta still knows the person. To take an example away, click it under People.
+
+Names become `person:` tags. Faces found in photos are stored only in `.sorta` too.
 `sorta faces forget Anna` removes what was learned about one person, `--everyone` removes all face data. Both also work
 after the `faces` extra has been uninstalled.
 

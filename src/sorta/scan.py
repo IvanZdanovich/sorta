@@ -5,6 +5,7 @@ import stat
 from pathlib import Path
 
 from . import db as store
+from . import presence
 
 KINDS = {
     "photo": "jpg jpeg png heic heif tif tiff gif bmp webp dng cr2 cr3 nef arw raf orf rw2",
@@ -140,7 +141,11 @@ def scan(db, roots, library: Path, report=lambda msg: None, auto_folders: bool =
     finally:
         if pending:
             db.commit()
+    presence.refresh(db)
     return counts
+
+
+TURNED_UP = "UPDATE files SET status='pending', was='' WHERE id=? AND (status IN ('quarantined','trashed') OR status='missing' AND was='quarantined')"
 
 
 def _replaced(db, path: Path, old_id: int, new_id: int):
@@ -171,7 +176,7 @@ def _register_folder(db, folder: Path) -> str:
     row = db.execute("SELECT id FROM files WHERE sha256=?", (digest,)).fetchone()
     if row:
         file_id, result = row["id"], "duplicate"
-        db.execute("UPDATE files SET status='pending' WHERE id=? AND status IN ('quarantined','trashed')", (file_id,))
+        db.execute(TURNED_UP, (file_id,))
     else:
         file_id = db.execute(
             "INSERT INTO files(sha256,size,mtime,name,ext,kind) VALUES(?,?,?,?,?,?)",
@@ -219,7 +224,7 @@ def _register(db, path: Path) -> str:
     if row:
         file_id, result = row["id"], "duplicate"
         # Set-aside content turned up again somewhere: look at it afresh.
-        db.execute("UPDATE files SET status='pending' WHERE id=? AND status IN ('quarantined','trashed')", (file_id,))
+        db.execute(TURNED_UP, (file_id,))
     else:
         file_id = db.execute(
             "INSERT INTO files(sha256,size,mtime,name,ext,kind) VALUES(?,?,?,?,?,?)",

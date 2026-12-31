@@ -314,6 +314,8 @@ def _left_for_trash(db, file_id, path):
 def discard(db, library: Path, batch: str, f, path: Path, copy: Path | None, agreed: bool):
     """Move one original to the Trash, after checking that it is unchanged and that `copy`, if there is one, is good."""
     is_folder = _is_folder(f)
+    if not _exists_item(path, is_folder):
+        raise OSError("It is no longer there")
     if _digest_item(path, is_folder) != f["sha256"]:
         raise OSError("Left in place, because it changed since Sorta read it")
     if copy is None and not agreed:
@@ -833,7 +835,7 @@ def set_aside_list(db) -> list[dict]:
     seen_dst: set[str] = set()
     items = []
     for r in rows:
-        if r["dst"] in seen_dst:
+        if r["dst"] in seen_dst or not os.path.lexists(r["dst"]):  # deleted there by hand
             continue
         seen_dst.add(r["dst"])
         items.append(

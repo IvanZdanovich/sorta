@@ -4,9 +4,11 @@ import json
 import re
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -14,7 +16,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from . import db as store
-from . import batch, faces, folder_job, groups, llm, names, organize, rules, search, workflow
+from . import batch, faces, folder_job, groups, llm, names, organize, people, presence, rules, search, workflow
 from .analyze import parse_date
 from .extract import ExtractError, MediaHelper
 from .taxonomy import parse_tag
@@ -61,6 +63,14 @@ def id_list(body) -> list[int]:
     return [whole_number(i) for i in ids]
 
 
+def chosen_files(body) -> dict[int, list[Path]]:
+    """The particular files of each item that the user chose."""
+    rows = body["files"]
+    if not isinstance(rows, list) or not all(isinstance(r, dict) and text_list(r, "paths") for r in rows):
+        raise BadRequest("Unknown files")
+    return dict(zip(id_list({"ids": [r.get("id") for r in rows]}), ([Path(p) for p in dict.fromkeys(r["paths"])] for r in rows), strict=True))
+
+
 def text(body, key, default=None) -> str:
     """A text value of the request, or `default` if it is missing."""
     value = body.get(key, default)
@@ -84,12 +94,13 @@ def to_json(db, f, detail=False):
     if f["kind"] == "folder":
         out["file_count"] = meta.get("files", 0)
     if detail:
-        out["paths"] = [r["path"] for r in db.execute("SELECT path FROM paths WHERE file_id=? ORDER BY path", (f["id"],))]
+        out["paths"] = [str(p) for p in organize.sources(db, f["id"])]
         out["meta"] = meta
         out["excerpt"] = f["body"][:1500]
         known = groups.Groups(db)
-        out["target"] = organize.location(db, f) or (str(organize.target_for(db, f, known)) if f["date"] else "")
-        out["file_name"] = "" if f["library_path"] or not out["target"] else Path(out["target"]).name if f["kind"] == "folder" else Path(out["target"]).stem
+        last_seen = db.execute("SELECT path FROM paths WHERE file_id=? ORDER BY path", (f["id"],)).fetchone() if f["status"] == "missing" else None
+        out["target"] = organize.location(db, f) or (last_seen["path"] if last_seen else "") or (str(organize.target_for(db, f, known)) if f["date"] else "")
+        out["file_name"] = "" if f["library_path"] or f["status"] == "missing" or not out["target"] else Path(out["target"]).name if f["kind"] == "folder" else Path(out["target"]).stem
         out["categories"] = known.names(f["kind"])
         out["faces"] = faces.in_file(db, f["id"]) if f["kind"] not in ("document", "folder") and faces.ready() else None
         out["finder"] = sys.platform == "darwin"
@@ -130,7 +141,7 @@ def clean_changes(f, body, names) -> dict:
             raise BadRequest(f"“{unusable[0]}” cannot be a tag. Use letters or digits, such as topic:garden")
         changes["tags"] = [tag for _, tag in parsed]
     if "status" in body:
-        if body["status"] not in ("analyzed", "approved", "skipped") or f["status"] in ("applied", "pending", "error", "quarantined", "trashed"):
+        if body["status"] not in ("analyzed", "approved", "skipped") or f["status"] in ("applied", "pending", "error", "quarantined", "trashed", "missing"):
             raise BadRequest("This item cannot change to that status")
         changes["status"] = body["status"]
     changes["keep"] = body.get("keep") is True
@@ -172,6 +183,33 @@ def make_server(library: Path, port=0):
             db.close()
             update_job(running=False)
 
+    face_job = dict(running=False, step="", done=0, total=0, error="")
+
+    def update_faces(**fields):
+        with job_lock:
+            face_job.update(fields)
+
+    def turn_on_faces():
+        db, helper = store.connect(state), MediaHelper()
+        try:
+            faces.install()
+            update_faces(step="Downloading two small models")
+            faces.setup()
+            update_faces(step="Looking for faces")
+            faces.scan_missing(db, state, helper, faces.Engine(), lambda n, total: update_faces(done=n, total=total))
+        except Exception as e:  # whatever went wrong, the page has to say so and offer it again
+            update_faces(error=str(e) or type(e).__name__)
+        finally:
+            helper.close()
+            db.close()
+            update_faces(running=False)
+
+    def people_page(db):
+        with job_lock:
+            job_now = dict(face_job)
+        found = faces.overview(db) if faces.ready() and not job_now["running"] else {"ready": False, "package": faces.has_package(), "installs": bool(faces.installer())}
+        return found | {"job": job_now}
+
     def ai_page():
         found: dict[str, Any] = dict(models=[], error="", vision=None)
         try:
@@ -181,6 +219,25 @@ def make_server(library: Path, port=0):
         except llm.LLMUnavailable as e:
             found["error"] = str(e)
         return {**llm.current(), **found, "fixed": llm.fixed(), "providers": [dict(key=k, name=v[0]) for k, v in llm.PROVIDERS.items()]}
+
+    looking, looked = threading.Lock(), [0.0]
+
+    def look(db):
+        """Notice files that were deleted or came back outside Sorta. Requests that arrive together share one look."""
+        arrived = time.monotonic()
+        with looking:
+            # while Sorta itself moves or reads files, the next request will do
+            if looked[0] > arrived or reading.running or not write_lock.acquire(blocking=False):
+                return
+            try:
+                looked[0] = time.monotonic()
+                db.execute("PRAGMA busy_timeout=300")
+                presence.refresh(db)
+            except sqlite3.OperationalError:
+                db.rollback()  # another program, such as `sorta scan`, is writing
+            finally:
+                db.execute("PRAGMA busy_timeout=30000")
+                write_lock.release()
 
     def file_items(work, doing="Adding to library"):
         def report(n, total):
@@ -326,6 +383,8 @@ def make_server(library: Path, port=0):
                 return self.reply(JS.read_bytes(), ctype="text/javascript; charset=utf-8")
             if path == "/chevron.svg":
                 return self.reply(CHEVRON.read_bytes(), ctype="image/svg+xml")
+            if path in ("/api/overview", "/api/files", "/api/start", "/api/proposals"):
+                look(db)
             if path == "/api/start":
                 return self.reply(start_page(db))
             if path == "/api/ai":
@@ -374,9 +433,9 @@ def make_server(library: Path, port=0):
             if path == "/api/triage":
                 return self.reply([dict(folder=i["folder"], src=str(i["src"]), note=i["note"]) for i in organize.triage_plan(db)])
             if path == "/api/people":
-                return self.reply(faces.overview(db) if faces.ready() else {"ready": False})
-            m = re.fullmatch(r"/api/faces/(\d+)/crop", path)
-            crop = state / "faces" / f"{whole_number(m[1])}.jpg" if m else None
+                return self.reply(people_page(db))
+            m = re.fullmatch(r"/api/(faces|people)/(\d+)/crop", path)  # a face in a photo, or an example of a person
+            crop = state / m[1] / f"{whole_number(m[2])}.jpg" if m else None
             if crop and crop.is_file():
                 return self.reply(crop.read_bytes(), ctype="image/jpeg")
             f = self.file(db, path)
@@ -412,9 +471,15 @@ def make_server(library: Path, port=0):
                     return self.reply(file_items(lambda report: batch.to_library(db, library, ids, body.get("move") is True, report)))
                 raise BadRequest("Unknown action")
             if path in ("/api/trash", "/api/trash/plan"):
-                plan = batch.aside_trash_plan(db, set(id_list({"ids": body["ops"]}))) if "ops" in body else batch.trash_plan(db, id_list(body))
+                if "ops" in body:
+                    plan = batch.aside_trash_plan(db, set(id_list({"ids": body["ops"]})))
+                elif "files" in body:
+                    chosen = chosen_files(body)
+                    plan = batch.trash_plan(db, list(chosen), chosen)
+                else:
+                    plan = batch.trash_plan(db, id_list(body))
                 if path == "/api/trash/plan":
-                    return self.reply([dict(key=i["key"], title=i["file"]["title"] or i["file"]["name"], paths=[str(p) for p in i["paths"]],
+                    return self.reply([dict(key=i["key"], title=i["file"]["title"] or i["file"]["name"], paths=[str(p) for p in i["paths"]], others=[str(p) for p in i["others"]], filed=bool(i["file"]["library_path"]) and str(i["copy"]) == i["file"]["library_path"],
                                             copy=str(i["copy"] or "")) for i in plan])
                 alone = set(id_list({"ids": body.get("alone", [])}))
                 return self.reply(file_items(lambda report: batch.trash(db, library, plan, alone, report), "Moving to Trash"))
@@ -490,6 +555,30 @@ def make_server(library: Path, port=0):
                     return self.reply(organize.regroup(db, library, wanted))
                 organize.decline(db, ids)
                 return self.reply({"moved": 0, "errors": []})
+            if path == "/api/people/setup":
+                if reading.running:
+                    raise BadRequest("Sorta is reading a folder. Turn on face recognition when it is done")
+                with job_lock:
+                    idle = not face_job["running"]
+                    if idle:
+                        face_job.update(running=True, step="Installing OpenCV", done=0, total=0, error="")
+                if idle:
+                    threading.Thread(target=turn_on_faces, daemon=True).start()
+                return self.reply(people_page(db))
+            if path in ("/api/people/rename", "/api/people/rename/plan"):
+                with job_lock:
+                    if face_job["running"]:
+                        raise BadRequest("Sorta is still looking for faces. Rename people when it is done")
+                if reading.running:
+                    raise BadRequest("Sorta is reading a folder. Rename people when it is done")
+                old, new = text(body, "name"), text(body, "to")
+                if path.endswith("/plan"):
+                    return self.reply(people.plan(db, library, old, new))
+                done = people.rename(db, library, old, new, body.get("files") is True, body.get("merge") is True)
+                return self.reply(done | {"page": people_page(db)})
+            if path == "/api/people/take-out":
+                faces.take_out(db, id_list(body))
+                return self.reply(faces.overview(db))
             if path == "/api/faces":
                 if body.get("action") not in ("name", "reject", "ignore", "release"):
                     raise BadRequest("Unknown answer")
@@ -505,7 +594,7 @@ def make_server(library: Path, port=0):
                         or min(box[2:]) <= 0:
                     raise BadRequest("Draw a box around one face")
                 if not faces.ready():
-                    raise BadRequest("Turn on face recognition first: sorta faces setup")
+                    raise BadRequest("Turn on face recognition first, under People (faces)")
                 helper = MediaHelper()
                 try:
                     return self.reply({"id": faces.add_by_hand(db, f, box, state, helper, faces.Engine())})

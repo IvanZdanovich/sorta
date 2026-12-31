@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.1 - 2026-12-31
+
+- **Examples of a person are kept apart from your files**, with their own cut-out pictures. Before, they were lost when Sorta dropped a
+  photo, for example after it was edited. Existing examples are moved over when the library is opened. `sorta faces learn` now adds
+  examples and no longer takes away those whose picture has left the folder.
+- **Rename a person** in the People panel. Tags, rules and the files and folders named after them follow. Before, only single faces
+  could get another name, and each one then counted as an example of who the person is not.
+- **Turn on face recognition in the People panel.** It installs what is missing, shows how far it is, and says why if something fails.
+- **Only the files you choose go to the Trash.** Before, choosing one item also moved all its identical copies, in any folder. Now they
+  stay and are named in the question, with a box to move them too. In the details, each copy has its own **To Trash…** button.
+- **Files deleted, renamed or moved outside Sorta leave the lists** when you return to the page, and are listed under **Not found**. An item
+  comes back when its file or disk does. Files deleted from _To Verify leave **Set aside** too.
+
+### Upgrade from 0.4.0
+
+Install with `uv tool install ".[faces]" --force --reinstall` if you use faces; without `[faces]` the face package is removed. Do not go
+back to an older version with the same library: it does not know the examples that were moved. For a way back, stop Sorta and copy the
+library's `.sorta` folder first.
+
 ## 0.4.0 - 2026-12-30
 
 - **Undo works after a renamed file was edited** and its folder read again. Before, it failed every time.

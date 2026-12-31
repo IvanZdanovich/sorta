@@ -7,7 +7,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS files(
   id INTEGER PRIMARY KEY, sha256 TEXT NOT NULL UNIQUE, size INTEGER NOT NULL, mtime REAL NOT NULL,
   name TEXT NOT NULL, ext TEXT NOT NULL, kind TEXT NOT NULL,
-  -- pending -> analyzed -> approved -> applied; or skipped / error / quarantined / trashed
+  -- pending -> analyzed -> approved -> applied; or skipped / error / quarantined / trashed / missing
   status TEXT NOT NULL DEFAULT 'pending',
   title TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '',
   date TEXT NOT NULL DEFAULT '', date_source TEXT NOT NULL DEFAULT '',
@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS files(
   declined TEXT NOT NULL DEFAULT '',  -- groups the user said no to, one per line
   custom_name TEXT NOT NULL DEFAULT '',  -- a file name typed by the user, used instead of the pattern
   read_with TEXT NOT NULL DEFAULT '',  -- fingerprint of the instructions and groups the AI had
+  was TEXT NOT NULL DEFAULT '',  -- the status of a missing item before its files disappeared
   edited INTEGER NOT NULL DEFAULT 0);  -- the user corrected it, so it is not read again unasked
 CREATE INDEX IF NOT EXISTS files_status ON files(status);
 CREATE TABLE IF NOT EXISTS paths(
@@ -37,13 +38,14 @@ CREATE TABLE IF NOT EXISTS ops(
   note TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS groups(name TEXT PRIMARY KEY, section TEXT NOT NULL, description TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS people(
+CREATE TABLE IF NOT EXISTS people(  -- examples and counter-examples; their pictures are in people/<id>.jpg
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, source TEXT NOT NULL, vector BLOB NOT NULL,
   negative INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS faces(
   id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
   vector BLOB NOT NULL, person TEXT, guess TEXT, score REAL NOT NULL DEFAULT 0,
-  label TEXT NOT NULL DEFAULT '');  -- '' judged by the model, 'user' named by hand, 'ignored' a stranger
+  label TEXT NOT NULL DEFAULT '',  -- '' judged by the model, 'user' named by hand, 'ignored' a stranger
+  example INTEGER REFERENCES people(id) ON DELETE SET NULL);  -- the example made from it
 CREATE INDEX IF NOT EXISTS faces_file ON faces(file_id);
 CREATE TABLE IF NOT EXISTS folder_entries(
   file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
@@ -63,7 +65,8 @@ def connect(state_dir: Path) -> sqlite3.Connection:
     db.executescript(SCHEMA)
     text, number = "TEXT NOT NULL DEFAULT ''", "INTEGER NOT NULL DEFAULT 0"
     for table, columns in (("files", dict(issue=text, issue_note=text, kept=number, dhash=text, faces_scanned=number,
-                                          proposed=text, proposed_note=text, declined=text, custom_name=text, read_with=text, edited=number)), ("ops", dict(note=text))):
+                                          proposed=text, proposed_note=text, declined=text, custom_name=text, read_with=text, was=text, edited=number)), ("ops", dict(note=text)),
+                           ("faces", dict(example="INTEGER REFERENCES people(id) ON DELETE SET NULL"))):
         have = {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}
         for name in columns.keys() - have:  # catalogue made by an earlier version
             db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {columns[name]}")
@@ -73,7 +76,32 @@ def connect(state_dir: Path) -> sqlite3.Connection:
         for file_id in ids:
             reindex(db, file_id)
         db.commit()
+    if not setting(db, "examples_apart"):
+        _move_examples(db, state_dir)
     return db
+
+
+def _move_examples(db, state_dir: Path):
+    """Earlier versions kept examples of a person only as marks on the faces of photos, and lost them with the photo."""
+    db.execute("BEGIN IMMEDIATE")  # two windows may open the catalogue at once
+    if not setting(db, "examples_apart"):
+        db.execute("UPDATE people SET source=CASE WHEN source LIKE 'face %' THEN 'photo' ELSE 'folder' END")
+        for r in db.execute("SELECT id, person, vector FROM faces WHERE label='user' AND person IS NOT NULL ORDER BY id").fetchall():
+            crop = state_dir / "faces" / f"{r['id']}.jpg"
+            example = add_example(db, state_dir, r["person"], r["vector"], "photo", crop=crop.read_bytes() if crop.is_file() else b"")
+            db.execute("UPDATE faces SET example=? WHERE id=?", (example, r["id"]))
+        db.execute("INSERT OR REPLACE INTO settings VALUES('examples_apart','true')")
+    db.commit()
+
+
+def add_example(db, state_dir: Path, name: str, vector: bytes, source: str, negative=0, crop=b"") -> int:
+    """Keep what a person looks like, or does not, with its own picture. It needs neither the photo nor the folder it came from."""
+    example = db.execute("INSERT INTO people(name,source,vector,negative) VALUES(?,?,?,?)", (name, source, vector, negative)).lastrowid
+    picture = state_dir / "people" / f"{example}.jpg"
+    if crop or picture.exists():  # never show the picture of an earlier example with this number
+        picture.parent.mkdir(exist_ok=True)
+        picture.write_bytes(crop)
+    return example
 
 
 def setting(db, key, default=None):
