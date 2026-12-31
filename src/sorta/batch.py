@@ -128,13 +128,21 @@ def set_aside(db, library: Path, ids) -> dict:
 
 # ---- originals to the Trash
 
-def trash_plan(db, ids) -> list[dict]:
-    """The originals of the items. `copy` is the library file that remains, or None if nothing would."""
+def trash_plan(db, ids, chosen: dict[int, list[Path]] | None = None) -> list[dict]:
+    """The originals that go: those in `chosen` by item, otherwise one file of each item. Its identical copies stay.
+
+    `others` are the originals that stay. `copy` is a file that proves the content remains, or None if nothing would."""
     plan = []
     for f in _files(db, ids):
-        paths, filed = organize.sources(db, f["id"]), Path(f["library_path"] or "/nonexistent")
+        there, filed = organize.sources(db, f["id"]), Path(f["library_path"] or "/nonexistent")
+        paths = there[:1] if chosen is None else chosen.get(f["id"], [])
+        known = {r["path"] for r in db.execute("SELECT path FROM paths WHERE file_id=?", (f["id"],))}
+        if not {str(p) for p in paths} <= known:
+            raise ValueError("This file does not belong to the item")
         if paths:
-            plan.append(dict(key=f["id"], file=f, paths=paths, copy=filed if organize._exists_item(filed, f["kind"] == "folder") else None))
+            others = [p for p in there if p not in paths]
+            plan.append(dict(key=f["id"], file=f, paths=paths, others=others,
+                             copy=next((p for p in (filed, *others) if organize._exists_item(p, f["kind"] == "folder")), None)))
     return plan
 
 
@@ -146,7 +154,7 @@ def aside_trash_plan(db, ops) -> list[dict]:
         folder = f["kind"] == "folder"
         if item["op_id"] in ops and organize._exists_item(path, folder):
             others = [Path(f["library_path"] or "/nonexistent"), *organize.sources(db, f["id"])]
-            plan.append(dict(key=item["op_id"], file=f, paths=[path], copy=next((p for p in others if organize._exists_item(p, folder)), None)))
+            plan.append(dict(key=item["op_id"], file=f, paths=[path], others=[], copy=next((p for p in others if organize._exists_item(p, folder)), None)))
     return plan
 
 

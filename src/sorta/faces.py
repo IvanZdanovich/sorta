@@ -1,6 +1,7 @@
 """Optional, fully local face recognition for people the user has named.
 
-Examples come from naming faces in the review page, or from folders People/<Name>/. Counter-examples
+Examples come from naming faces in the review page, or from folders People/<Name>/. They are kept apart, in the table
+`people` with their pictures in people/, so they outlive the photo or folder they came from. Counter-examples
 ("this is not Anna") come from answering No, or from People/<Name>/not/. A face gets a name only if it is
 clearly close to that person's examples, clearly closer than to anyone else, and not closer still to a
 counter-example. Thresholds: on the public Olivetti set the model's default of 0.363 gave names to 25-47% of
@@ -8,6 +9,9 @@ strangers; 0.50 on the two best matches with a 0.05 lead gave about 2%, without 
 """
 import hashlib
 import importlib.util
+import shutil
+import subprocess
+import sys
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -25,15 +29,46 @@ MODELS = {
                    "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"),
 }
 MATCH, LEAD, ASK, MIN_FACE = 0.50, 0.05, 0.40, 40
+SAME = 0.9999  # the same picture, read again
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".tif", ".tiff", ".webp"}
 
 
+PACKAGE = "opencv-python-headless>=4.8,<6"  # the same as the "faces" extra in pyproject.toml
+
+
+def has_package() -> bool:
+    return importlib.util.find_spec("cv2") is not None
+
+
 def ready() -> bool:
-    return importlib.util.find_spec("cv2") is not None and all((CACHE / n).is_file() for n in MODELS)
+    return has_package() and all((CACHE / n).is_file() for n in MODELS)
+
+
+def installer() -> list[str] | None:
+    """The command that adds the package to the environment Sorta runs in, or None if that is not Sorta's own."""
+    if sys.prefix == sys.base_prefix:
+        return None  # the Python of the system, or one that other programs share
+    if uv := shutil.which("uv"):
+        return [uv, "pip", "install", "--python", sys.executable, PACKAGE]
+    return [sys.executable, "-m", "pip", "install", PACKAGE] if importlib.util.find_spec("pip") else None
+
+
+def install():
+    """Add the package that finds faces, if it is not there yet. Only on request of the user."""
+    if has_package():
+        return
+    command = installer()
+    if not command:
+        raise ExtractError('Install the package in the terminal: uv tool install ".[faces]" --force')
+    done = subprocess.run(command, capture_output=True, text=True, timeout=900)
+    importlib.invalidate_caches()
+    if done.returncode or not has_package():
+        why = (done.stderr or done.stdout).strip().splitlines()
+        raise ExtractError(f"OpenCV could not be installed: {why[-1] if why else 'unknown reason'}")
 
 
 def setup():
-    if importlib.util.find_spec("cv2") is None:
+    if not has_package():
         raise ExtractError('Face recognition needs an extra package. Install with: uv tool install ".[faces]" --force')
     CACHE.mkdir(parents=True, exist_ok=True)
     for name, (url, digest) in MODELS.items():
@@ -199,12 +234,33 @@ def _array(rows):
     return np.array([np.frombuffer(r, "float32") for r in rows]) if rows else np.zeros((0, 128), "float32")
 
 
+def _state(db) -> Path:
+    return Path(db.execute("PRAGMA database_list").fetchone()["file"]).parent
+
+
+def _picture(db, folder: str, number: int) -> bytes:
+    path = _state(db) / folder / f"{number}.jpg"
+    return path.read_bytes() if path.is_file() else b""
+
+
+def example_ids(db) -> set[int]:
+    return {r[0] for r in db.execute("SELECT id FROM people")}
+
+
+def _remove_crops(crops):
+    for crop in crops:
+        crop.unlink(missing_ok=True)  # made by Sorta, not user files
+
+
+def drop_pictures(db, before: set[int]):
+    """After a commit: remove the pictures of the examples that are gone since `before`."""
+    _remove_crops(_state(db) / "people" / f"{example}.jpg" for example in before - example_ids(db))
+
+
 def _examples(db):
     good, bad = {}, {}
     for r in db.execute("SELECT name, vector, negative FROM people"):
         (bad if r["negative"] else good).setdefault(r["name"], []).append(r["vector"])
-    for r in db.execute("SELECT person, vector FROM faces WHERE label='user'"):
-        good.setdefault(r["person"], []).append(r["vector"])
     strangers = _array([r["vector"] for r in db.execute("SELECT vector FROM faces WHERE label='ignored'")])
     return {n: _array(v) for n, v in good.items()}, {n: _array(v) for n, v in bad.items()}, strangers
 
@@ -264,7 +320,8 @@ def answer(db, ids, action, person=""):
     if action == "name":  # Anna and anna are the same person
         known = _examples(db)[0]
         person = next((n for n in known if normalize_tag(n) == normalize_tag(person)), person)
-    before = {}
+    before: dict[int, set[str]] = {}
+    examples = example_ids(db)
     for face_id in ids:
         r = db.execute("SELECT * FROM faces WHERE id=?", (face_id,)).fetchone()
         if not r:
@@ -272,17 +329,36 @@ def answer(db, ids, action, person=""):
         before.setdefault(r["file_id"], names_in(db, r["file_id"]))
         wrong = r["person"] or r["guess"]
         if wrong and action != "release" and (action != "name" or wrong != person):
-            db.execute("INSERT INTO people(name,source,vector,negative) VALUES(?,?,?,1)", (wrong, f"face {face_id}", r["vector"]))
+            store.add_example(db, _state(db), wrong, r["vector"], "photo", 1, _picture(db, "faces", face_id))
         if action == "name":  # clear an earlier No for the same person
-            db.execute("DELETE FROM people WHERE name=? AND source=? AND negative=1", (person, f"face {face_id}"))
+            db.execute("DELETE FROM people WHERE name=? AND vector=? AND negative=1", (person, r["vector"]))
+        if r["example"]:
+            db.execute("DELETE FROM people WHERE id=?", (r["example"],))
+        example = store.add_example(db, _state(db), person, r["vector"], "photo", crop=_picture(db, "faces", face_id)) if action == "name" else None
         label = {"name": "user", "ignore": "ignored", "reject": "", "release": ""}[action]
-        db.execute("UPDATE faces SET person=?, guess=NULL, label=? WHERE id=?",
-                   (person if action == "name" else None, label, face_id))
+        db.execute("UPDATE faces SET person=?, guess=NULL, label=?, example=? WHERE id=?",
+                   (person if action == "name" else None, label, example, face_id))
     rematch(db, before)
+    drop_pictures(db, examples)
+
+
+def take_out(db, ids):
+    """Stop using these examples. Faces they were made from are judged by the model again."""
+    before: dict[int, set[str]] = {}
+    examples = example_ids(db)
+    for example in ids:
+        for r in db.execute("SELECT id, file_id FROM faces WHERE example=?", (example,)).fetchall():
+            before.setdefault(r["file_id"], names_in(db, r["file_id"]))
+            db.execute("UPDATE faces SET person=NULL, guess=NULL, label='' WHERE id=?", (r["id"],))
+        db.execute("DELETE FROM people WHERE id=?", (example,))
+    rematch(db, before)
+    drop_pictures(db, examples)
 
 
 def learn(db, folder: Path, state: Path, helper, engine) -> list[str]:
-    """Read People/<Name>/*.jpg and People/<Name>/not/*.jpg. Returns remarks for the user."""
+    """Add the faces in People/<Name>/*.jpg and People/<Name>/not/*.jpg to the examples. Returns remarks for the user.
+
+    The examples are kept apart, so the folder is not needed afterwards, and emptying it takes none of them away."""
     if not folder.is_dir():
         raise ExtractError(f"No such folder: {folder}. Create it with one subfolder per person")
     remarks = []
@@ -300,10 +376,16 @@ def learn(db, folder: Path, state: Path, helper, engine) -> list[str]:
                 if len(found) != 1:
                     remarks.append(f"{person.name}/{path.name}: not used, it shows {len(found)} clear faces instead of one")
                     continue
-                rows.append((person.name, str(path), found[0][0].tobytes(), negative))
-        db.execute("DELETE FROM people WHERE name=? AND source NOT LIKE 'face %'", (person.name,))
-        db.executemany("INSERT INTO people(name,source,vector,negative) VALUES(?,?,?,?)", rows)
-        count = sum(not r[3] for r in rows)
+                rows.append((found[0][0].tobytes(), negative, found[0][1]))
+        examples = example_ids(db)
+        for vector, negative, crop in rows:
+            for r in db.execute("SELECT id, vector FROM people WHERE name=? AND source='folder'", (person.name,)).fetchall():
+                if float(_array([r["vector"]])[0] @ _array([vector])[0]) > SAME:  # known, or moved to or from "not"
+                    db.execute("DELETE FROM people WHERE id=?", (r["id"],))
+            store.add_example(db, state, person.name, vector, "folder", negative, crop)
+        db.commit()
+        drop_pictures(db, examples)
+        count = sum(not r[1] for r in rows)
         remarks.append(f"{person.name}: {count} examples, {len(rows) - count} counter-examples"
                        + (" (5 or more is better)" if count < 5 else ""))
     good = _examples(db)[0]
@@ -322,10 +404,9 @@ def overview(db, max_groups=40) -> dict:
     people: dict[str, list[int]] = {}
     for r in db.execute("SELECT name, negative, count(*) n FROM people GROUP BY name, negative"):
         people.setdefault(r["name"], [0, 0, 0])[r["negative"]] += r["n"]
-    for r in db.execute("SELECT person, label, count(*) n FROM faces WHERE person IS NOT NULL GROUP BY person, label"):
+    for r in db.execute("SELECT person, count(*) n FROM faces WHERE person IS NOT NULL GROUP BY person"):
         entry = people.setdefault(r["person"], [0, 0, 0])
         entry[2] += r["n"]
-        entry[0] += r["n"] if r["label"] == "user" else 0
     ask = [dict(id=r["id"], file=r["file_id"], name=r["guess"]) for r in db.execute(
         "SELECT * FROM faces WHERE label='' AND guess IS NOT NULL ORDER BY abs(score-?) LIMIT 24", (MATCH,))]
     groups: list[dict[str, Any]] = []
@@ -345,8 +426,8 @@ def overview(db, max_groups=40) -> dict:
             centres = np.vstack([centres, v])
     groups.sort(key=lambda g: -len(g["ids"]))
     chosen: dict[str, list[int]] = {}
-    for r in db.execute("SELECT id, person FROM faces WHERE label='user' ORDER BY id DESC"):
-        chosen.setdefault(r["person"], []).append(r["id"])
+    for r in db.execute("SELECT id, name FROM people WHERE negative=0 ORDER BY id DESC"):
+        chosen.setdefault(r["name"], []).append(r["id"])
     return {"ready": True, "people": [dict(name=n, examples=e, counter=c, faces=f, ids=chosen.get(n, [])[:60]) for n, (e, c, f) in sorted(people.items())],
             "ask": ask, "groups": [g["ids"] for g in groups[:max_groups]], "more": max(0, len(groups) - max_groups)}
 
@@ -354,6 +435,7 @@ def overview(db, max_groups=40) -> dict:
 def forget(db, name: str) -> bool:
     """Drop everything learned about one person, and their tags."""
     before = {r[0]: names_in(db, r[0]) for r in db.execute("SELECT DISTINCT file_id FROM faces WHERE person=?", (name,)).fetchall()}
+    examples = example_ids(db)
     n = db.execute("DELETE FROM people WHERE name=?", (name,)).rowcount
     n += db.execute("UPDATE faces SET person=NULL, guess=NULL, label='' WHERE person=? OR guess=?", (name, name)).rowcount
     if importlib.util.find_spec("numpy"):
@@ -361,6 +443,7 @@ def forget(db, name: str) -> bool:
     else:  # deleting must work without the face package; the other faces keep their names
         _retag(db, before)
         db.commit()
+    drop_pictures(db, examples)
     return n > 0
 
 
@@ -372,5 +455,5 @@ def forget_all(db, state: Path):
     db.execute("UPDATE files SET faces_scanned=0")
     _retag(db, before)
     db.commit()
-    for crop in (state / "faces").glob("*.jpg"):
-        crop.unlink()  # crops made by Sorta, not user files
+    for place in ("faces", "people"):
+        _remove_crops(list((state / place).glob("*.jpg")))

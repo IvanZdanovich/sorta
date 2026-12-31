@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from sorta import analyze, batch, organize, safety, scan, search
+from sorta import analyze, batch, organize, presence, safety, scan, search
 from sorta import db as store
 
 
@@ -42,8 +42,8 @@ class LibraryTest(unittest.TestCase):
         scan.scan(self.db, [self.src], self.lib)
         analyze.analyze(self.db, self.lib / ".sorta", use_llm=False)
 
-    def trash(self, ids, alone=()):
-        return batch.trash(self.db, self.lib, batch.trash_plan(self.db, ids), set(alone))
+    def trash(self, ids, alone=(), chosen=None):
+        return batch.trash(self.db, self.lib, batch.trash_plan(self.db, ids, chosen), set(alone))
 
     def status(self, *ids):
         return [store.get(self.db, i)["status"] for i in ids]
@@ -119,12 +119,72 @@ class SelectionTest(LibraryTest):
         self.read()
         self.assertEqual(self.status(*ids), ["analyzed"])
 
-    def test_all_identical_copies_go_together(self):
+    def test_only_the_chosen_file_goes_and_its_identical_copies_stay(self):
+        ids = self.add("a.txt", "a copy.txt", "b.txt", text="The same text in all")
+        self.assertEqual(self.trash(ids[:1]), {"trashed": 1, "errors": []})  # a copy remains, so nothing has to be agreed
+        self.assertEqual((self.left(), self.status(ids[0])), (["a copy.txt", "b.txt"], ["analyzed"]))
+        self.assertEqual(self.trash(ids[:1], chosen={ids[0]: [self.src / "a copy.txt"]})["trashed"], 1)
+        self.assertEqual(self.left(), ["b.txt"])
+        self.assertEqual(self.trash(ids[:1])["errors"], [("b.txt", "Left in place, because there is no other copy")])
+
+    def test_all_identical_copies_go_only_when_each_was_chosen_and_agreed(self):
         ids = self.add("a.txt", "a copy.txt", text="The same text in both")
-        self.assertEqual(ids[0], ids[1])
-        self.assertEqual([[p.name for p in i["paths"]] for i in batch.trash_plan(self.db, ids)], [["a.txt", "a copy.txt"]])
-        self.assertEqual(self.trash(ids, alone=ids)["trashed"], 2)
+        both = {ids[0]: [self.src / "a.txt", self.src / "a copy.txt"]}
+        self.assertEqual(self.trash(ids, chosen=both)["trashed"], 0)
+        self.assertEqual(self.trash(ids, alone=ids, chosen=both)["trashed"], 2)
         self.assertEqual(self.status(ids[0]), ["trashed"])
+        organize.undo(self.db, self.lib)
+        self.assertEqual(self.left(), ["a copy.txt", "a.txt"])
+
+    def test_a_file_of_another_item_cannot_be_chosen(self):
+        one, two = self.add("a.txt", "b.txt")
+        with self.assertRaisesRegex(ValueError, "does not belong"):
+            batch.trash_plan(self.db, [one], {one: [self.src / "b.txt"]})
+        (self.src / "a.txt").unlink()
+        self.assertEqual(self.trash([one], alone=[one], chosen={one: [self.src / "a.txt"]})["errors"], [("a.txt", "It is no longer there")])
+
+    def shown(self, query=""):
+        presence.refresh(self.db)
+        return sorted(store.get(self.db, i)["name"] for i in search.ids(self.db, query))
+
+    def test_files_deleted_outside_leave_the_lists_and_come_back(self):
+        one, two, three = self.add("a.txt", "b.txt", "c.txt")
+        store.update(self.db, two, status="approved")
+        batch.to_library(self.db, self.lib, [three], True, lambda n, total: None)
+        filed = Path(store.get(self.db, three)["library_path"])
+        for path in (self.src / "a.txt", self.src / "b.txt", filed):
+            os.rename(path, self.bin / path.name)
+        self.assertEqual((self.shown(), self.shown("status:missing")), ([], ["a.txt", "b.txt", "c.txt"]))
+        os.rename(self.bin / "b.txt", self.src / "b.txt")
+        os.rename(self.bin / filed.name, filed)
+        self.assertEqual(self.shown(), ["b.txt", "c.txt"])
+        self.assertEqual(self.status(one, two, three), ["missing", "approved", "applied"])
+        (self.src / "new").mkdir()
+        os.rename(self.bin / "a.txt", self.src / "new" / "a.txt")  # moved in the Finder, then its folder is read again
+        self.read()
+        self.assertEqual(self.status(one), ["analyzed"])
+
+    def test_an_item_stays_while_one_identical_copy_is_there(self):
+        ids = self.add("a.txt", "a copy.txt", text="The same text in both")
+        (self.src / "a.txt").unlink()
+        self.assertEqual((len(self.shown()), self.status(ids[0])), (1, ["analyzed"]))
+
+    def test_set_aside_files_deleted_outside_leave_that_list(self):
+        one, two = self.add("a.txt", "b.txt")
+        batch.set_aside(self.db, self.lib, [one, two])
+        gone = next(i for i in organize.set_aside_list(self.db) if i["file_id"] == one)
+        Path(gone["dst"]).unlink()
+        self.assertEqual([i["file_id"] for i in organize.set_aside_list(self.db)], [two])
+        self.assertEqual((self.shown(), self.status(one, two)), (["b.txt"], ["missing", "quarantined"]))
+
+    def test_a_move_that_was_interrupted_is_not_taken_for_a_missing_file(self):
+        (one,) = self.add("a.txt", status="approved")
+        with mock.patch.object(organize, "_forget_path", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            organize.apply(self.db, self.lib, move=True)
+        self.db.rollback()
+        presence.refresh(self.db)
+        organize.recover(self.db)
+        self.assertEqual(self.status(one), ["applied"])
 
     def test_set_aside_files_can_go_to_the_trash_and_back(self):
         one, two = self.add("a.txt", "b.txt")

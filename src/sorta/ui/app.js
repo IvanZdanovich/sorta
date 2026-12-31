@@ -8,6 +8,7 @@ const STATUSES=[
   ["quarantined","Set aside","Files moved to _To Verify, with a way to put them back"],
   ["skipped","Skipped","Items you chose to leave where they are","These stay where they are. Approve one to change your mind.","Nothing is skipped."],
   ["trashed","In Trash","Items whose originals you moved to the Trash","Undo puts the latest ones back. For older ones, use Put Back in the Trash, then read their folder again under Start.","Nothing here."],
+  ["missing","Not found","Items whose files are not where Sorta saw them","Their files were deleted, renamed or moved outside Sorta, or their disk is not connected. An item comes back when its file does. If you moved it, read its new folder under Start.","Nothing is missing."],
   ["pending","Not analyzed","Found but not analyzed yet. Choose their folder under Start","The AI has not read these yet. Choose their folder under Start to continue.","Everything is analyzed."],
   ["error","Failed","Items that could not be analyzed","The AI could not read these. Open one to see why.","Nothing failed."],
   ["","All items","All items except those in the Trash","Every item Sorta knows, except those in the Trash.","Nothing here yet. Choose a folder under Start."]];
@@ -175,7 +176,7 @@ const sideBtn=(key,label,hint,open,note="")=>navBtn("pane:"+key,{hint,className:
 const paneBtn=(key,label,hint,open,note="")=>navBtn("pane:"+key,{hint,className:pane===key?"on":"",ariaCurrent:pane===key?"page":"",onclick:guard(()=>open())},el("span",{textContent:label}),el("span",{textContent:note}));
 async function overview(){
   const focusedKey=document.activeElement?.closest?.("#nav")?document.activeElement.dataset.navKey:null;
-  const o=await api("/api/overview"),all=Object.entries(o.counts).reduce((a,[k,n])=>k==="flagged"||k==="trashed"?a:a+n,0),nav=[
+  const o=await api("/api/overview"),all=Object.entries(o.counts).reduce((a,[k,n])=>["flagged","trashed","missing"].includes(k)?a:a+n,0),nav=[
     el("h2",{textContent:"Set up"}),
     sideBtn("groups","Groups","Add or describe the groups that items are sorted into",openGroups,o.moves?`${o.moves} to move`:""),
     sideBtn("names","File names","Choose how files and folders in the library are named",openNames),
@@ -186,7 +187,7 @@ async function overview(){
   for(const [key,label,hint] of STATUSES){
     const isQ=key==="quarantined";
     const n=isQ?(o.set_aside||0):(key?o.counts[key]||0:all);
-    if(!n&&["pending","error","skipped","quarantined","trashed"].includes(key))continue;
+    if(!n&&["pending","error","skipped","quarantined","trashed","missing"].includes(key))continue;
     const on=isQ?pane==="quarantined":(key===status&&!pane);
     nav.push(navBtn("status:"+key,{hint,className:on?"on":"",ariaCurrent:on?"page":"",onclick:guard(async()=>{
       if(!canLeave())return;
@@ -283,19 +284,25 @@ const renameSheet=guard(async ids=>{
   sheet(`Rename ${count(plan.length,"file")}?`,[el("p",{textContent:"The files stay in their folders. The names come from your patterns and rules."}),
     listOf(plan,i=>el("p",{},el("b",{textContent:i.new}),el("br"),el("span",{className:"dim",textContent:`Now ${i.old} in ${i.folder}`})))],go);
 });
-/** Ask before originals go to the Trash. Files without another copy go only when their box is ticked. */
+/** Ask before originals go to the Trash: one file of each item, or the particular files given. Identical copies stay unless
+    their box is ticked, and files without another copy go only when theirs is. */
 const trashSheet=guard(async what=>{
   if(!canLeave())return;
   const plan=await request("/api/trash/plan",what),safe=plan.filter(i=>i.copy),alone=plan.filter(i=>!i.copy);
-  const files=rows=>rows.reduce((n,i)=>n+i.paths.length,0),line=i=>el("p",{},el("b",{textContent:i.title}),...i.paths.flatMap(p=>[el("br"),el("span",{className:"dim",textContent:p})]));
+  const line=i=>el("p",{},el("b",{textContent:i.title}),el("br"),el("span",{className:"dim",textContent:i.paths[0]}),
+    ...(i.copy?[el("br"),el("span",{className:"dim",textContent:`Stays: ${i.copy}${i.others.length>(i.filed?0:1)?` and ${count(i.others.length-(i.filed?0:1),"more copy","more copies")}`:""}`})]:[]));
+  const twins=what.ids?plan.filter(i=>i.others.length):[],extra=twins.reduce((n,i)=>n+i.others.length,0),last=twins.filter(i=>!i.filed);
   if(!plan.length)return void sheet("No originals to move",[el("p",{textContent:"The originals of these items are already gone from their folders, or were moved into the library."})]);
-  const agree=el("input",{type:"checkbox",id:"t-alone",onchange:()=>label()});
-  const go=el("button",{type:"button",id:"t-go",className:"danger",hint:"You can undo this until the Trash is emptied",onclick:()=>{const keys=agree.checked?alone.map(i=>i.key):[],chosen=[...safe,...(agree.checked?alone:[])].map(i=>i.key);
-    $("plan").close();batch("p-trash","/api/trash","Moving to Trash",r=>`${count(r.trashed,"file")} moved to the Trash`,()=>({[what.ops?"ops":"ids"]:chosen,alone:keys}))()}});
-  const label=()=>{const n=files(safe)+(agree.checked?files(alone):0);go.disabled=!n;go.textContent=`Move ${count(n,"file")} to Trash`};label();
+  const agree=el("input",{type:"checkbox",id:"t-alone",onchange:()=>label()}),copies=el("input",{type:"checkbox",id:"t-copies",onchange:()=>label()});
+  const go=el("button",{type:"button",id:"t-go",className:"danger",hint:"You can undo this until the Trash is emptied",onclick:()=>{
+    const chosen=[...safe,...(agree.checked?alone:[])],agreed=[...(agree.checked?alone:[]),...(copies.checked?last:[])].map(i=>i.key);
+    const body=what.ops?{ops:chosen.map(i=>i.key)}:{files:chosen.map(i=>({id:i.key,paths:[...i.paths,...(copies.checked?i.others:[])]}))};
+    $("plan").close();batch("p-trash","/api/trash","Moving to Trash",r=>`${count(r.trashed,"file")} moved to the Trash`,()=>({...body,alone:agreed}))()}});
+  const label=()=>{const n=safe.length+(agree.checked?alone.length:0)+(copies.checked?extra:0);go.disabled=!n;go.textContent=`Move ${count(n,"file")} to Trash`};label();
   sheet("Move originals to the Trash?",[el("p",{textContent:"Undo puts them back until you empty the Trash. Library files stay."}),
-    ...(safe.length?[el("h4",{textContent:`${count(files(safe),"file")} with another copy`}),el("p",{className:"dim",textContent:"Sorta checks each copy again first, and leaves the original in place if the copy is not identical."}),listOf(safe,line)]:[]),
-    ...(alone.length?[el("h4",{textContent:`${count(files(alone),"file")} without another copy`}),el("label",{className:"tick"},agree,el("span",{textContent:"Move these too. After you empty the Trash, they are gone for good."})),listOf(alone,line)]:[])],go);
+    ...(safe.length?[el("h4",{textContent:`${count(safe.length,"file")} with another copy`}),el("p",{className:"dim",textContent:"Sorta checks each copy again first, and leaves the original in place if the copy is not identical."}),listOf(safe,line)]:[]),
+    ...(extra?[el("label",{className:"tick"},copies,el("span",{textContent:`Also move ${count(extra,"identical copy","identical copies")} of these files.${last.length?` After you empty the Trash, nothing remains of ${items(last.length)}.`:""}`}))]:[]),
+    ...(alone.length?[el("h4",{textContent:`${count(alone.length,"file")} without another copy`}),el("label",{className:"tick"},agree,el("span",{textContent:"Move these too. After you empty the Trash, they are gone for good."})),listOf(alone,line)]:[])],go);
 });
 /** The title of the list, what it is for, and the actions for exactly the items in it. */
 function drawView(){
@@ -352,7 +359,7 @@ function detail(){
   const tags=el("div",{id:"tags"},...f.tags.map(t=>el("button",{type:"button",textContent:t+" ×",hint:"Remove this tag",onclick:guard(()=>save({tags:f.tags.filter(x=>x!==t)}))})));
   const add=el("input",{id:"f-newtag",placeholder:"Add tag, e.g. topic:garden or org:acme",ariaLabel:"Add tag",hint:"Press Enter to add the tag. Approve and Save add it too"});
   add.onkeydown=guard(async e=>{if(e.key==="Enter"&&add.value.trim()){await save({});$("f-newtag").focus()}});
-  const cat=field("category",el("select",{disabled:!f.category||["quarantined","trashed"].includes(f.status)},...(f.category&&!f.categories.includes(f.category)?[f.category]:[]).concat(f.categories).map(c=>el("option",{textContent:c,value:c,selected:c===f.category}))));
+  const cat=field("category",el("select",{disabled:!f.category||["quarantined","trashed","missing"].includes(f.status)},...(f.category&&!f.categories.includes(f.category)?[f.category]:[]).concat(f.categories).map(c=>el("option",{textContent:c,value:c,selected:c===f.category}))));
   offerNew(cat,()=>sectionsOf(f.kind),name=>{
     const s=$("f-category");if(current?.id!==f.id||!s)return;
     if(![...s.options].some(o=>o.value===name))s.append(el("option",{value:name,textContent:name}));
@@ -366,13 +373,13 @@ function detail(){
       ready&&f.status!=="skipped"?el("button",{type:"button",id:"skip",textContent:"Skip",hint:"Save your edits and leave the file where it is. Shortcut: S",onclick:press("skipped"),ariaDisabled:resting?"true":null}):null,
       el("button",{type:"button",textContent:"Save",hint:filed?"Save your edits. A new group moves the file to that folder":"Save your edits without approving",onclick:guard(async()=>{await save({});say("Saved")})}),
       f.kind==="folder"&&!filed?el("button",{type:"button",textContent:"Split into files",hint:"List each file in this folder as its own item. The files stay where they are",onclick:guard(async()=>{if(!canLeave())return;const r=await api(`/api/files/${f.id}/split`,{});current=null;detail();await refresh();say(`Split folder into ${r.new+r.duplicate+r.unchanged} files`)})}):null,
-      f.paths.length?el("button",{type:"button",id:"trash",className:"danger",textContent:f.paths.length>1?"Originals to Trash…":"Original to Trash…",hint:"First shows the file, and whether the library has a copy",onclick:()=>trashSheet({ids:[f.id]})}):null,
-      el("button",{type:"button",textContent:f.finder?"Show in Finder":"Show in folder",hint:"Open the folder that holds this file",onclick:guard(()=>api(`/api/files/${f.id}/reveal`,{}))}));
+      f.paths.length===1?el("button",{type:"button",id:"trash",className:"danger",textContent:"Original to Trash…",hint:"First shows the file, and whether there is another copy",onclick:()=>trashSheet({ids:[f.id]})}):null,
+      f.status==="missing"?null:el("button",{type:"button",textContent:f.finder?"Show in Finder":"Show in folder",hint:"Open the folder that holds this file",onclick:guard(()=>api(`/api/files/${f.id}/reveal`,{}))}));
   box.replaceChildren(...[el("button",{type:"button",id:"back",textContent:"Back",hint:"Return to the list",onclick:()=>{if(canLeave())closeDetails()}}),decisions,markable(f),
     f.issue?el("p",{className:"bad",textContent:f.issue_note}):null,
     f.error&&f.error!==f.issue_note?el("p",{className:"bad",textContent:f.error}):null,
     f.issue&&f.status==="analyzed"?el("button",{type:"button",textContent:"Not a problem",hint:"Take it off the Problems list and do not list it again",onclick:guard(()=>save({keep:true}))}):null,
-    ready?withSet(el("h2",{textContent:"Will go to"}),"Make a rule…","Name and place files like this one your own way",()=>openRuleFor(f)):el("h2",{textContent:filed?"In the library at":f.status==="quarantined"?"Set aside at":f.status==="trashed"?"In the Trash at":"Will go to"}),el("div",{id:"f-target",className:"path",textContent:f.target||"Not analyzed yet"}),
+    ready?withSet(el("h2",{textContent:"Will go to"}),"Make a rule…","Name and place files like this one your own way",()=>openRuleFor(f)):el("h2",{textContent:filed?"In the library at":f.status==="quarantined"?"Set aside at":f.status==="trashed"?"In the Trash at":f.status==="missing"?"Last seen at":"Will go to"}),el("div",{id:"f-target",className:"path",textContent:f.target||"Not analyzed yet"}),
     el("label",{textContent:"Title"},field("title",el("input",{value:f.title}))),
     withSet(el("label",{textContent:"Group"},cat),"Edit groups…","Describe, add or check groups, beside this item",openGroups),
     el("label",{textContent:`Date (${source})`},field("date",el("input",{type:"date",value:f.date,disabled:filed}))),
@@ -383,7 +390,8 @@ function detail(){
     f.proposed?el("p",{textContent:`Suggested group: ${f.proposed}. ${f.proposed_note} Decide under Groups.`}):null,
     f.kind==="folder"&&f.entries?.length?el("details",{},el("summary",{textContent:`Files inside (${f.entries.length})`}),el("pre",{textContent:f.entries.map(e=>e.path).join("\n")})):null,
     ...faceBox(f),
-    f.paths.length?el("h2",{textContent:f.paths.length>1?`Original (${f.paths.length} identical copies)`:"Original"}):null,...f.paths.map(p=>el("div",{className:"path",textContent:p})),
+    f.paths.length?el("h2",{textContent:f.paths.length>1?`Original (${f.paths.length} identical copies)`:"Original"}):null,...f.paths.map(p=>f.paths.length>1?el("div",{className:"copy"},el("span",{className:"path",textContent:p}),
+      el("button",{type:"button",className:"link danger",textContent:"To Trash…",ariaLabel:`Move ${p} to Trash…`,hint:"Only this file. The other copies stay",onclick:()=>trashSheet({files:[{id:f.id,paths:[p]}]})})):el("div",{className:"path",textContent:p})),
     facts?el("h2",{textContent:"Details"}):null,facts?el("div",{className:"path",textContent:facts}):null,
     f.excerpt?el("h2",{textContent:"Text found"}):null,f.excerpt?el("pre",{textContent:f.excerpt}):null].filter(Boolean));
   // the same control of the new item keeps the focus
@@ -474,9 +482,9 @@ async function loadQuarantined(){
   );
 }
 
-const crop=(id,props={})=>{
+const crop=(id,props={},from="faces")=>{
   const q=token?`?t=${encodeURIComponent(token)}`:"";
-  return el("img",{src:`/api/faces/${id}/crop${q}`,loading:"lazy",alt:"Face",...props});
+  return el("img",{src:`/api/${from}/${id}/crop${q}`,loading:"lazy",alt:"Face",...props});
 };
 // Set up opens beside the work, from the sidebar and from every place where a setting is used.
 const SIDES={groups:"Groups",names:"File names",workflows:"Workflows",people:"People","new-group":"New group"};
@@ -516,7 +524,7 @@ function refreshUnder(){
     s.replaceChildren(...[...new Set([value,...f.categories])].map(c=>el("option",{value:c,textContent:c,selected:c===value})));
   }),150);
 }
-const CHANGES_SETUP=/^\/api\/(groups|names|layout|rules|rules\/decline|workflow|moves|rename|faces)$/;
+const CHANGES_SETUP=/^\/api\/(groups|names|layout|rules|rules\/decline|workflow|moves|rename|faces|people\/(rename|take-out))$/;
 /** A small button beside a setting that is used here. It opens the panel where the setting is made. */
 const setLink=(textContent,hint,open)=>el("button",{type:"button",className:"link",textContent,hint,onclick:guard(async()=>open())});
 const withSet=(node,...link)=>el("div",{className:"set"},node,setLink(...link));
@@ -562,10 +570,74 @@ function showPeople(name){
   document.body.classList.toggle("alone",!!pane&&!current);
   if(pane)$("more").hidden=true;remember()}
 async function openPeople(){showSide("people");const p=await api("/api/people");if(side!=="people")return;drawPeople(p);await overview()}
+/** Offer to turn face recognition on, show how far that is, and say so when it is done. */
+let turningOn=false;
+function drawFacesOff(p){
+  const box=$("side-body"),j=p.job;
+  if(j.running){
+    turningOn=true;
+    if(!$("faces-step"))box.replaceChildren(el("h3",{textContent:"Turning on face recognition"}),el("p",{id:"faces-step",role:"status"}),el("p",{className:"dim",textContent:"This can take a few minutes. You can close this panel and go on working."}));
+    $("faces-step").textContent=j.step+(j.total?`: ${j.done} of ${count(j.total,"photo or video","photos and videos")}`:"…");
+    return;
+  }
+  turningOn=false;
+  const command=text=>el("pre",{textContent:text});
+  box.replaceChildren(...[el("h3",{textContent:"Face recognition is off"}),
+    el("p",{textContent:"Sorta can find the faces in your photos, group similar ones and recognize the people you name. Your photos and faces stay on this computer."}),
+    j.error?el("p",{className:"bad",textContent:j.error}):null,
+    ...(p.package||p.installs?[el("p",{className:"dim",textContent:`${p.package?"This downloads two small models (39 MB) if they are missing":"This installs the free OpenCV package from PyPI, and downloads two small models (39 MB) if they are missing"}. Then Sorta looks through the photos it knows.`}),
+      el("button",{type:"button",id:"faces-on",className:"main",textContent:"Turn on",hint:"Set up face recognition on this computer",onclick:guard(async()=>{drawPeople(await api("/api/people/setup",{}));$("side-title").focus({preventScroll:true})})})]
+     :[el("p",{textContent:"It needs one more package, which Sorta cannot add by itself here. In the folder of Sorta, run these in the terminal, then start sorta review again:"}),command('uv tool install ".[faces]" --force\nsorta faces setup')])].filter(Boolean));
+}
+/** Follow the setup, also while the panel is closed. */
+async function followFaces(){
+  for(;;await new Promise(r=>setTimeout(r,700))){
+    const p=await api("/api/people");
+    if(side==="people")p.ready?drawPeople(p):drawFacesOff(p);
+    if(p.job.running)continue;
+    if(p.job.error)say(p.job.error,true);else{say("Face recognition is on");await refresh();if(current&&!edited())await show(current.id)}
+    return;
+  }
+}
+/** The name of a person, with a button that turns it into a field. */
+function personName(name){
+  const row=el("div",{className:"copy"});
+  const rest=()=>{
+    const b=el("button",{type:"button",className:"link",textContent:"Rename…",ariaLabel:"Rename "+name,hint:"Change the name everywhere, also in the files named after this person",onclick:()=>{
+      const i=el("input",{value:name,maxLength:60,ariaLabel:"New name for "+name}),go=()=>i.value.trim()===name?back():renamePerson(name,i.value),back=()=>rest().focus();
+      i.onkeydown=e=>{if(e.key==="Enter")go()};
+      row.replaceChildren(i,el("button",{type:"button",className:"main",textContent:"Save name",onclick:go}),el("button",{type:"button",textContent:"Cancel",onclick:back}));
+      i.focus();i.select()}});
+    row.replaceChildren(el("b",{className:"path",textContent:name}),b);return b;
+  };
+  rest();return row;
+}
+/** Rename a person at once if nothing else is touched. Otherwise show the files that follow, or that two people become one. */
+const renamePerson=guard(async(name,to)=>{
+  if(!canLeave())return;
+  say("Looking for files named after "+name+"…",BUSY);
+  const plan=await request("/api/people/rename/plan",{name,to}),n=plan.files.length;say("");
+  const follow=el("input",{type:"checkbox",id:"n-files",checked:true});
+  const go=guard(async()=>{
+    $("plan").close();say("Renaming…",BUSY);
+    const r=await api("/api/people/rename",{name,to,files:follow.checked,merge:!!plan.joins}),failed=r.errors.length;
+    if(side==="people")drawPeople(r.page);
+    say(`${name} is now ${r.name}.`+(r.renamed?` ${count(r.renamed,"file")} renamed. Undo restores the old file names.`:"")
+      +(failed?` ${failed} failed (${r.errors.map(([file,why])=>`${file}: ${why}`).join("; ")}).`:"")
+      +(r.examples?` Rename the folder ${r.examples} too, or learning from it again brings the old name back.`:""),!!(failed||r.examples));
+  });
+  if(!n&&!plan.joins)return void await go();
+  sheet(plan.joins?`Join ${name} and ${plan.joins}?`:`Rename ${name} to ${plan.name}?`,[
+    plan.joins?el("p",{textContent:`You already have someone called ${plan.joins}. Both become one person, with all their faces and examples. This cannot be undone.`}):null,
+    ...(n?[el("label",{className:"tick"},follow,el("span",{textContent:`Also rename ${count(n,"file")} named after ${name}. You can undo this part.`})),
+      listOf(plan.files,i=>el("p",{},el("b",{textContent:i.new}),el("br"),el("span",{className:"dim",textContent:`Now ${i.old}, in ${i.folder}`})))]:[])].filter(Boolean),
+    el("button",{type:"button",className:"main",textContent:plan.joins?"Join":"Rename",onclick:go}));
+});
 function drawPeople(p){
   const box=$("side-body");
-  if(!p.ready)return box.replaceChildren(el("h3",{textContent:"Face recognition is off"}),el("p",{textContent:"Turn it on in the terminal with: sorta faces setup. It runs locally on your machine."}));
+  if(!p.ready){const follow=p.job.running&&!turningOn;drawFacesOff(p);if(follow)guard(followFaces)().finally(()=>{turningOn=false});return}
   const send=guard(async(ids,action,person)=>{drawPeople(await api("/api/faces",{ids,action,person}));await overview()});
+  const takeOut=guard(async ids=>{drawPeople(await api("/api/people/take-out",{ids}));await overview()});
   const namer=(label,go)=>{const i=el("input",{placeholder:"Name",ariaLabel:label});i.setAttribute("list","names");i.onkeydown=e=>{if(e.key==="Enter"&&i.value.trim())go(i.value)};
     return [i,el("button",{type:"button",textContent:"Save name",hint:"Use this name for all the faces selected here",onclick:()=>i.value.trim()?go(i.value):i.focus()})]};
   box.replaceChildren(el("datalist",{id:"names"},...p.people.map(x=>el("option",{value:x.name}))),
@@ -578,16 +650,16 @@ function drawPeople(p){
       return el("div",{className:"group"},el("div",{className:"faces"},...pics),ids.length>24?el("div",{className:"dim",textContent:`and ${ids.length-24} more like these`}):"",
         el("div",{className:"row"},...namer("Name for this group",n=>send(chosen(),"name",n)),el("button",{type:"button",textContent:"Not someone I know",hint:"Treat these faces as strangers",onclick:()=>send(chosen(),"ignore")})))}),
     p.more?el("p",{className:"dim",textContent:`${p.more} more groups appear as you answer these.`}):"",
-    el("h3",{textContent:"People"}),...(p.people.length?p.people.map(x=>el("div",{className:"group"},el("b",{textContent:x.name}),`: ${x.examples} examples, ${x.counter} counter-examples, found on ${x.faces} faces`+(x.examples<5?". Five or more examples work better.":""),
-      x.ids.length?el("details",{},el("summary",{textContent:"Examples picked from your photos"}),el("p",{className:"dim",textContent:"Click a picture that is wrong or poor to take it out of the examples."}),el("div",{className:"faces"},...x.ids.map(id=>el("button",{type:"button",className:"face",hint:"Take out of the examples",onclick:()=>send([id],"release")},crop(id))))):"")):[el("p",{className:"dim",textContent:"Nobody named yet."})]));
+    el("h3",{textContent:"People"}),...(p.people.length?p.people.map(x=>el("div",{className:"group"},personName(x.name),`${x.examples} examples, ${x.counter} counter-examples, found on ${x.faces} faces`+(x.examples<5?". Five or more examples work better.":""),
+      x.ids.length?el("details",{},el("summary",{textContent:"Examples"}),el("p",{className:"dim",textContent:"Click a picture that is wrong or poor to take it out of the examples."}),el("div",{className:"faces"},...x.ids.map(id=>el("button",{type:"button",className:"face",hint:"Take out of the examples",ariaLabel:"Take out this example of "+x.name,onclick:()=>takeOut([id])},crop(id,{alt:"No picture"},"people"))))):"")):[el("p",{className:"dim",textContent:"Nobody named yet."})]));
 }
 function faceBox(f){
-  if(!f.faces)return ["photo","video"].includes(f.kind)?[withSet(el("h2",{textContent:"Faces"}),"Set up faces…","Let Sorta recognize the people you name",openPeople),el("p",{className:"dim",textContent:"Face recognition is off."})]:[];
+  if(!f.faces)return ["photo","video"].includes(f.kind)?[withSet(el("h2",{textContent:"Faces"}),"Turn on…","Let Sorta recognize the people you name",openPeople),el("p",{className:"dim",textContent:"Face recognition is off."})]:[];
   const send=guard(async(id,action,person)=>{if(!canLeave())return;await api("/api/faces",{ids:[id],action,person});await show(f.id);await overview()});
   const row=x=>{const i=el("input",{placeholder:"Name",value:x.person||x.guess||"",ariaLabel:"Name of this face"});i.setAttribute("list","known");const go=()=>i.value.trim()?send(x.id,"name",i.value):i.focus();
     i.onkeydown=e=>{if(e.key==="Enter")go()};
     const state=x.label==="user"?`Example of ${x.person}`:x.person?`Recognized as ${x.person}`:x.label==="ignored"?"Marked as a stranger":x.guess?`Maybe ${x.guess}?`:"Not recognized";
-    return el("div",{className:"facerow"},crop(x.id),el("div",{},el("div",{className:"dim",textContent:state}),el("div",{className:"row"},i,el("button",{type:"button",textContent:x.label==="user"?"Rename":"Add to examples",hint:"Use the typed name for this face and learn from it",onclick:go}),
+    return el("div",{className:"facerow"},crop(x.id),el("div",{},el("div",{className:"dim",textContent:state}),el("div",{className:"row"},i,el("button",{type:"button",textContent:x.label==="user"?"Change person":"Add to examples",hint:x.label==="user"?"This face is someone else. To rename a person everywhere, choose Edit people…":"Use the typed name for this face and learn from it",onclick:go}),
       x.label==="user"?el("button",{type:"button",textContent:"Take out",hint:"Stop using this face as an example",onclick:()=>send(x.id,"release")}):x.person||x.guess?el("button",{type:"button",textContent:"No",hint:"Remember that this is someone else",ariaLabel:"No, not "+(x.person||x.guess),onclick:()=>send(x.id,"reject")}):x.label!=="ignored"?el("button",{type:"button",textContent:"Stranger",hint:"Mark as someone you do not know",onclick:()=>send(x.id,"ignore")}):null)))};
   return [withSet(el("h2",{textContent:"Faces"}),"Edit people…","Name faces and correct examples, beside this item",openPeople),el("datalist",{id:"known"},...[...people].map(n=>el("option",{value:n}))),...f.faces.map(row),
     f.faces.length?null:el("p",{className:"dim",textContent:"No faces found in this item."}),
@@ -1068,6 +1140,13 @@ document.addEventListener("focusin",e=>{const n=hinted(e);if(n?.matches(":focus-
 for(const type of ["focusout","pointerdown","keydown"])document.addEventListener(type,hideTip,true);
 document.addEventListener("scroll",hideTip,true);
 document.querySelectorAll("[data-hint]").forEach(n=>describe(n,n.dataset.hint));
+
+// Files may have been deleted or moved in the Finder meanwhile, so look again when the user returns to the page.
+addEventListener("focus",guard(async()=>{
+  if(writing||$("plan").open)return;
+  await refresh();
+  if(current&&!edited())await show(current.id);
+}));
 
 let typing;$("q").oninput=()=>{showPeople(false);clearTimeout(typing);typing=setTimeout(guard(()=>refresh(false)),200)};
 $("order").onchange=guard(()=>load());$("more").onclick=guard(()=>load({append:true}));

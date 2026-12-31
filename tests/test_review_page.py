@@ -766,6 +766,174 @@ class SideTest(PageTest):
                 self.button("Done").click()
                 self.assertEqual((page.evaluate("document.querySelector('main').inert"), "setup" in page.url), (False, False))
 
+class FaceSetupTest(PageTest):
+    def turn_on(self, **changes):
+        """A setup that needs everything, with stand-ins for what it installs, downloads and looks at."""
+        self.go, state = threading.Event(), {"ready": False}
+
+        def models():
+            state["ready"] = True
+
+        def look(db, folder, helper, engine, progress):
+            progress(1, 2)
+            self.go.wait(5)
+            return 2
+        stand_ins = dict(ready=lambda: state["ready"], has_package=lambda: False, installer=lambda: ["uv"], install=lambda: None, setup=models,
+                         Engine=lambda: None, scan_missing=look, overview=lambda db: {"ready": True, "ask": [], "groups": [], "people": []}) | changes
+        for name, value in stand_ins.items():
+            self.enterContext(mock.patch.object(faces, name, value))
+
+    def test_face_recognition_is_turned_on_in_the_people_panel(self):
+        self.turn_on()
+        self.add(1)
+        page = self.open()
+        self.side("People (faces)")
+        self.expect_text("#side-body", "Face recognition is off")
+        self.expect_text("#side-body", "OpenCV")
+        self.button("Turn on").click()
+        self.expect_text("#side-body", "1 of 2")
+        self.assertEqual(self.button("Turn on").count(), 0)
+        AccessibilityTest.scan(self, "turning on faces")
+        self.button("Done", page.locator("#side")).click()  # the work goes on, and the panel shows it again
+        self.side("People (faces)")
+        self.expect_text("#side-body", "1 of 2")
+        self.go.set()
+        self.expect_text("#msg", "Face recognition is on")
+        self.expect_text("#side-body", "Who is this?")
+
+    def test_a_setup_that_fails_says_why_and_can_be_tried_again(self):
+        self.turn_on(install=mock.create_autospec(faces.install, side_effect=faces.ExtractError("OpenCV could not be installed: No network")))
+        self.open()
+        self.side("People (faces)")
+        self.button("Turn on").click()
+        self.expect_text("#side-body", "No network")
+        self.button("Turn on").wait_for()
+
+    def test_without_an_installer_the_panel_shows_the_command(self):
+        self.turn_on(installer=lambda: None)
+        self.open()
+        self.side("People (faces)")
+        self.expect_text("#side-body", 'uv tool install ".[faces]" --force')
+        self.assertEqual(self.button("Turn on").count(), 0)
+
+
+@unittest.skipUnless(importlib.util.find_spec("numpy"), "needs numpy")
+class RenamePersonTest(PageTest):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(mock.patch.object(faces, "ready", return_value=True))
+        names.save_pattern(self.db, "document", "{yyyy}_{who}_{title}")
+        self.enterContext(mock.patch.object(faces, "Engine", side_effect=AssertionError("no models in this test")))
+
+    def known(self, title, person, *vector):
+        import numpy as np
+        v = np.zeros(128, "float32")
+        v[:len(vector)] = vector
+        file_id = self.row(title)["id"]
+        self.db.execute("INSERT INTO faces(file_id,vector,person,label) VALUES(?,?,?,'user')", (file_id, (v / np.linalg.norm(v)).tobytes(), person))
+        store.set_tags(self.db, file_id, [*store.get_tags(self.db, file_id), ("person", person.lower())])
+        store.reindex(self.db, file_id)
+        self.db.commit()
+
+    def prepare(self):
+        with mock.patch.object(faces, "ready", return_value=False):
+            self.add(2)
+        self.known("Invoice 000", "Anna", 1)
+        self.known("Invoice 001", "Ben", 0, 1)
+
+    def start(self, person, new):
+        self.button(f"Rename {person}").click()
+        field = self.page.get_by_label(f"New name for {person}")
+        self.assertEqual(field.input_value(), person)
+        field.fill(new)
+        field.press("Enter")
+
+    def people(self):
+        return [r[0] for r in self.db.execute("SELECT DISTINCT person FROM faces ORDER BY 1")]
+
+    def test_a_person_and_the_files_named_after_them_are_renamed(self):
+        self.prepare()
+        store.update(self.db, self.row("Invoice 000")["id"], status="approved")
+        self.db.commit()
+        organize.apply(self.db, self.lib)
+        before = Path(self.row("Invoice 000")["library_path"])
+        self.open()
+        self.side("People (faces)")
+        self.start("Anna", "Maria")
+        self.expect_text("#plan", "Rename Anna to Maria?")
+        self.expect_text("#plan", before.name.replace("Anna", "Maria"))
+        AccessibilityTest.scan(self, "renaming a person")
+        self.assertEqual((before.is_file(), self.people()), (True, ["Anna", "Ben"]))  # nothing happens before the answer
+        self.button("Rename", self.page.locator("#plan")).click()
+        self.expect_text("#msg", "Anna is now Maria. 1 file renamed")
+        self.expect_text("#side-body", "Maria")
+        self.assertEqual((before.exists(), self.people()), (False, ["Ben", "Maria"]))
+        self.assertTrue(Path(self.row("Invoice 000")["library_path"]).is_file())
+
+    def test_files_keep_their_names_if_the_box_is_not_ticked(self):
+        self.prepare()
+        store.update(self.db, self.row("Invoice 000")["id"], status="approved")
+        self.db.commit()
+        organize.apply(self.db, self.lib)
+        self.open()
+        self.side("People (faces)")
+        self.start("Anna", "Maria")
+        self.page.locator("#n-files").uncheck()
+        self.button("Rename", self.page.locator("#plan")).click()
+        self.expect_text("#msg", "Anna is now Maria")
+        self.assertIn("Anna", self.row("Invoice 000")["library_path"])
+
+    def test_without_files_no_question_is_asked_and_a_mistake_is_explained(self):
+        self.prepare()
+        self.open()
+        self.side("People (faces)")
+        self.start("Anna", "!!")
+        self.expect_text("#msg", "Type a name first")
+        field = self.page.get_by_label("New name for Anna")
+        field.fill("Maria")
+        self.button("Save name", field.locator("xpath=..")).click()
+        self.expect_text("#msg", "Anna is now Maria")
+        self.assertEqual(self.people(), ["Ben", "Maria"])
+
+    def test_an_example_is_taken_out_under_the_person(self):
+        import numpy as np
+        self.prepare()
+        store.add_example(self.db, self.lib / ".sorta", "Carl", np.eye(1, 128, 5, dtype="float32").tobytes(), "folder", crop=b"\xff\xd8jpeg")
+        self.db.commit()
+        self.open()
+        self.side("People (faces)")
+        self.page.locator("#side-body details", has=self.page.locator("[aria-label='Take out this example of Carl']")).locator("summary").click()
+        example = self.button("Take out this example of Carl")
+        source = example.locator("img").get_attribute("src")
+        self.assertRegex(source, r"^/api/people/\d+/crop")
+        self.assertEqual(self.page.evaluate("u=>fetch(u).then(r=>r.status)", source), 200)
+        example.click()
+        self.expect_text("#side-body", "Anna")
+        example.wait_for(state="detached")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM people WHERE name='Carl'").fetchone()[0], 0)
+
+    def test_joining_two_people_is_asked_first(self):
+        self.prepare()
+        self.open()
+        self.side("People (faces)")
+        self.start("Anna", "ben")
+        self.expect_text("#plan", "cannot be undone")
+        self.button("Cancel", self.page.locator("#plan")).click()
+        self.assertEqual(self.people(), ["Anna", "Ben"])
+        self.page.get_by_label("New name for Anna").press("Enter")
+        self.button("Join", self.page.locator("#plan")).click()
+        self.expect_text("#msg", "Anna is now Ben")
+        self.assertEqual(self.people(), ["Ben"])
+
+    def test_cancel_leaves_the_name_alone(self):
+        self.prepare()
+        self.open()
+        self.side("People (faces)")
+        self.button("Rename Anna").click()
+        self.button("Cancel", self.page.locator("#side-body")).click()
+        self.assertEqual(self.page.get_by_label("New name for Anna").count(), 0)
+        self.assertTrue(self.button("Rename Anna").evaluate("n=>n===document.activeElement"))
+
 
 class ReviewFlowTest(PageTest):
     def test_edit_approve_file_and_undo(self):
@@ -1316,6 +1484,72 @@ class SelectionTest(PageTest):
         page.locator("#undo").click()
         self.expect_text("#msg", "2 put back from the Trash")
         self.assertEqual(len(list(self.src.iterdir())), 3)
+
+    def copies(self):
+        """One item with two identical files, one of them in another folder."""
+        self.add(2)
+        (self.src / "Old").mkdir()
+        (self.src / "Old" / "Invoice 000.txt").write_bytes((self.src / "Invoice 000.txt").read_bytes())
+        scan.scan(self.db, [self.src], self.lib)
+
+    def files(self):
+        return sorted(str(p.relative_to(self.src)) for p in self.src.rglob("*.txt"))
+
+    def test_details_move_one_particular_file_to_the_trash(self):
+        self.copies()
+        page = self.open()
+        self.select("Invoice 000")
+        self.assertEqual(self.button("Original to Trash…").count(), 0)  # with two files it would not say which
+        button = page.get_by_role("button", name=f"Move {self.src}/Old/Invoice 000.txt to Trash…")
+        path = page.locator(".copy .path", has_text="/Old/")
+        self.assertLessEqual(path.bounding_box()["x"] + path.bounding_box()["width"], button.bounding_box()["x"])
+        button.click()
+        self.expect_text("#plan", "1 file with another copy")
+        self.expect_text("#plan", f"Stays: {self.src}/Invoice 000.txt")
+        self.assertEqual(page.locator("#plan input").count(), 0)
+        self.button("Move 1 file to Trash").click()
+        self.expect_text("#msg", "1 file moved to the Trash")
+        self.assertEqual(self.files(), ["Invoice 000.txt", "Invoice 001.txt"])
+        self.button("Original to Trash…").wait_for()
+
+    def test_identical_copies_of_the_selection_stay_unless_ticked(self):
+        self.copies()
+        page = self.open()
+        self.pick("Invoice 000")
+        self.button("Move originals of 1 to Trash…").click()
+        self.button("Move 1 file to Trash").wait_for()
+        page.locator("#t-copies").check()
+        self.expect_text("#plan", "nothing remains")
+        self.button("Move 2 files to Trash").wait_for()
+        page.locator("#t-copies").uncheck()
+        self.button("Move 1 file to Trash").click()
+        self.expect_text("#msg", "1 file moved to the Trash")
+        self.assertEqual(self.files(), ["Invoice 001.txt", "Old/Invoice 000.txt"])
+        page.wait_for_timeout(900)  # the button rests after its work, against double clicks
+        self.pick("Invoice 001")  # the other one is still ticked
+        self.button("Move originals of 2 to Trash…").click()
+        page.locator("#t-alone").check()
+        self.button("Move 2 files to Trash").click()
+        self.expect_text("#msg", "2 files moved to the Trash")
+        self.assertEqual(self.files(), [])
+
+    def test_files_deleted_outside_leave_the_list_when_the_user_returns(self):
+        from playwright.sync_api import expect
+        self.add(3)
+        page = self.open()
+        self.select("Invoice 001")
+        kept = (self.src / "Invoice 001.txt").rename(self.root / "elsewhere.txt")
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(page.locator("#grid strong")).to_have_text(["Invoice 000", "Invoice 002"])
+        self.expect_text("#detail", "Select an item to see its details")
+        expect(page.locator("#nav button", has_text="All items")).to_have_text("All items2")
+        self.list("Not found")
+        self.select("Invoice 001")
+        self.expect_text("#f-target", str(self.src / "Invoice 001.txt"))
+        self.assertEqual(self.button("Approve").count() + self.button("Show in Finder").count(), 0)
+        kept.rename(self.src / "Invoice 001.txt")
+        self.list("To review")
+        expect(page.locator(".card")).to_have_count(3)
 
     def test_only_files_stay_unless_the_box_is_ticked(self):
         self.add(1)
