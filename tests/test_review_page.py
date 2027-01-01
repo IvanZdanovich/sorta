@@ -515,6 +515,21 @@ class NavigationTest(PageTest):
         self.expect_text("#grid", "Invoice 000")
 
 
+class CardTest(PageTest):
+    def test_a_document_shows_its_first_lines_and_is_named_by_its_title(self):
+        (self.src / "Empty.txt").write_text("")
+        self.add(1)
+        store.update(self.db, self.row("Invoice 000")["id"], body="  ACME GmbH \n\n  <b>Total</b> 420 EUR\n" + "x" * 900)
+        self.db.commit()
+        page = self.open(path="queue=all")
+        card = page.locator(".card", has_text="Invoice 000")
+        self.assertTrue(card.locator(".sheet p").text_content().startswith("ACME GmbH\n<b>Total</b> 420 EUR\nx"))
+        self.assertEqual(len(card.locator(".sheet p").text_content()), 240)
+        self.assertEqual(card.locator(".sheet").get_attribute("aria-hidden"), "true")
+        empty = page.locator(".card", has_text="Empty")  # no text, so only its type
+        self.assertEqual((empty.locator(".sheet").count(), empty.locator(".thumb").text_content()), (0, "TXT"))
+
+
 class CombinedFilterTest(PageTest):
     def test_filters_are_chosen_from_one_list_and_shown_as_chips(self):
         from playwright.sync_api import expect

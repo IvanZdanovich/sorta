@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Documents show their first lines on their card**, so that you can tell them apart without opening them. Before, each showed only its type.
+- **A calmer review page**: green marks only the main action and what is selected, the Trash and other rare actions stand back, fields have a
+  clearer outline, and spaces, type sizes and corners follow one scale in light and dark.
+
 ## 0.5.0 - 2027-01-01
 
 - **Choose which file types the AI reads now**, by extension, such as PDF, JPG or MP4. Start lists the types of a folder with their number
