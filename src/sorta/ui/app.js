@@ -71,7 +71,11 @@ async function request(path,body){
 const guard=fn=>async(...a)=>{try{return await fn(...a)}catch(e){if(e.message||!(e instanceof Busy))say(e.message,!(e instanceof Busy))}};
 const preview=f=>{
   const label=f.kind==="folder"?`FOLDER${f.file_count?` (${f.file_count})`:""}`:f.name.split(".").pop().toUpperCase();
-  const none=()=>el("div",{className:"thumb",textContent:label});
+  const none=()=>{
+    if(!f.opening)return el("div",{className:"thumb",textContent:label});
+    const sheet=el("div",{className:"sheet"},el("span",{textContent:label}),el("p",{textContent:f.opening}));sheet.setAttribute("aria-hidden","true");
+    return el("div",{className:"thumb paper"},sheet);  // the title below names the document
+  };
   if(f.kind==="folder"||(f.kind==="document"&&!/\.pdf$/i.test(f.name)))return none();
   const q=token?`?t=${encodeURIComponent(token)}`:"";
   const i=el("img",{className:"thumb",alt:"",loading:"lazy",src:`/api/files/${f.id}/preview${q}`});
@@ -259,7 +263,7 @@ const drawPicked=guard(async()=>{
     [act("p-rename",can.rename,`Rename ${can.rename}…`,"First shows the new names. The files stay in their folders",()=>renameSheet(ids)),
      act("p-aside",can.aside,`Set aside ${can.aside}`,"Move the originals to _To Verify, to look at them later. You can undo this",send("p-aside","Setting aside",r=>`${r.moved} set aside`,{action:"aside"})),
      act("p-trash",can.trash,`Move originals of ${can.trash} to Trash…`,"First shows the files, and which have a copy in the library",()=>trashSheet({ids}),"danger"),
-     el("button",{type:"button",id:"p-clear",textContent:"Clear selection",hint:"Select nothing. Shortcut: Esc",onclick:clearPicked})]];
+     el("button",{type:"button",id:"p-clear",className:"quiet",textContent:"Clear selection",hint:"Select nothing. Shortcut: Esc",onclick:clearPicked})]];
   box.replaceChildren(...rows.map(r=>r.filter(Boolean)).filter(r=>r.length).map(r=>el("div",{className:"row"},...r)));
   drawView();if(focus)($(focus)||$("p-clear")).focus({preventScroll:true});
 });
@@ -374,7 +378,7 @@ function detail(){
       el("button",{type:"button",textContent:"Save",hint:filed?"Save your edits. A new group moves the file to that folder":"Save your edits without approving",onclick:guard(async()=>{await save({});say("Saved")})}),
       f.kind==="folder"&&!filed?el("button",{type:"button",textContent:"Split into files",hint:"List each file in this folder as its own item. The files stay where they are",onclick:guard(async()=>{if(!canLeave())return;const r=await api(`/api/files/${f.id}/split`,{});current=null;detail();await refresh();say(`Split folder into ${r.new+r.duplicate+r.unchanged} files`)})}):null,
       f.paths.length===1?el("button",{type:"button",id:"trash",className:"danger",textContent:"Original to Trash…",hint:"First shows the file, and whether there is another copy",onclick:()=>trashSheet({ids:[f.id]})}):null,
-      f.status==="missing"?null:el("button",{type:"button",textContent:f.finder?"Show in Finder":"Show in folder",hint:"Open the folder that holds this file",onclick:guard(()=>api(`/api/files/${f.id}/reveal`,{}))}));
+      f.status==="missing"?null:el("button",{type:"button",className:"quiet",textContent:f.finder?"Show in Finder":"Show in folder",hint:"Open the folder that holds this file",onclick:guard(()=>api(`/api/files/${f.id}/reveal`,{}))}));
   box.replaceChildren(...[el("button",{type:"button",id:"back",textContent:"Back",hint:"Return to the list",onclick:()=>{if(canLeave())closeDetails()}}),decisions,markable(f),
     f.issue?el("p",{className:"bad",textContent:f.issue_note}):null,
     f.error&&f.error!==f.issue_note?el("p",{className:"bad",textContent:f.error}):null,

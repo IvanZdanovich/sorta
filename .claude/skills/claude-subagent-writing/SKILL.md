@@ -13,7 +13,7 @@ When entries conflict or none applies, choose a skill over an agent, then the na
 FLOW: READ → SCREEN → SCOPE → GRANT → WRITE → TEST → VALIDATE ↺ WRITE
 
 READ — Read `.claude/rules/guidance-files.md` before you write the first point.
-Done when you know the point format, the section order, and the checks. The rule loads by itself only when the agent opens a matching file, and a new agent file does not exist yet.
+Done when you know the point format, the section order, and the checks. The rule loads by itself when you read, write, or edit a matching file. For a new file, that is after the first draft.
 
 SCREEN — Screen the work for a skill, a rule, or a hook before you write any agent.
 Done when the work is sent elsewhere, or a skill run showed the need `AGENT_ONLY_FOR_BIG_READS_PARALLEL_WORK_OR_FEWER_TOOLS` names. Has the work run as a skill yet? If not, write the skill and stop. Did that run hit one of the three limits? If not, keep the skill. Does a built-in agent cover the role? If yes, use it.
@@ -27,18 +27,17 @@ Done when every tool in `tools` maps to a listed action and no action lacks a to
 WRITE — Write the body with `references/subagent-body-scope-limits-and-final-message.md`, for a reader that knows CLAUDE.md and nothing about the calling conversation.
 Done when the body states the goal, the judgments the role must make, and the return shape. If you write the body before the grant, it describes actions the agent has no tool for.
 
-TEST — Test the agent on one real task, sending only what a caller reading the description would send.
-Done when it finishes without asking for missing context and returns the stated shape. If you skip the test, the agent works only when its own author writes the task message.
+TEST — Test the agent on one real task and on the edge cases in `references/subagent-blind-spots-in-input-edges-and-reasons.md`.
+Done when it finishes with only what a caller reading the description would send, and returns the stated shape. If you skip the test, the agent works only when its own author writes the task message.
 
 VALIDATE — Validate the agent by running every check in `# Validation`, fixing each failure, and running them again.
 Done when one full run passes every check. Return to WRITE when a fix changes what a point means.
 
 # References
 
-| Situation                                                                 | File                                                                  |
-| ------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| Setting tools, model, hooks, permissions, isolation, name, or description | `references/subagent-tools-model-hooks-and-permission-frontmatter.md` |
-| Writing the body, its edges, or the final message                         | `references/subagent-body-scope-limits-and-final-message.md`          |
+Setting tools, model, hooks, permissions, isolation, name, or description: `references/subagent-tools-model-hooks-and-permission-frontmatter.md`
+Testing for missing input and edge cases, or giving a limit its cause: `references/subagent-blind-spots-in-input-edges-and-reasons.md`
+Writing the body, its edges, or the final message: `references/subagent-body-scope-limits-and-final-message.md`
 
 # Reasoning Principles
 
@@ -87,7 +86,7 @@ Check: `.claude/agents/<name>.md` opens with `---` on line 1 and parses as YAML.
 
 # Validation
 
-POINT_CHECKS_PASS_CHECK — Confirm the agent passes the `Check:` line of every point here and in both reference files.
+POINT_CHECKS_PASS_CHECK — Confirm the agent passes the `Check:` line of every point here and in the reference files.
 PATH_CHECK — Verify every path and skill name the agent mentions exists in the repo that installs it.
 STYLE_CHECK — Run every check in `.claude/rules/guidance-files.md` on the agent, and confirm each one passes.
 BUILD_CHECK — Run `npm run validate` in a repo that defines it, and confirm it reports no problem.

@@ -32,14 +32,12 @@ Done when one full run passes every check.
 
 # References
 
-| Situation                                                             | File                                                                 |
-| --------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| Starting a new service's `pyproject.toml`                             | `references/new-service-pyproject-ruff-and-type-checker-config.md`   |
-| Choosing ruff rules, or replacing bandit or flake8-async              | `references/ruff-rule-families-replacing-bandit-and-flake8-async.md` |
-| Choosing, configuring, or changing the type checker                   | `references/mypy-pyright-pyrefly-and-ty-choice.md`                   |
-| Adding security rules that follow request data                        | `references/semgrep-taint-rules-and-codeql-choice.md`                |
-| Adopting or suppressing a rule, ordering CI, or giving agents a check | `references/lint-rule-adoption-pre-commit-and-ci-order.md`           |
-| Guarding module boundaries, or finding unused code and packages       | `references/import-linter-tach-deptry-and-vulture.md`                |
+Starting a new service's `pyproject.toml`: `references/new-service-pyproject-ruff-and-type-checker-config.md`
+Choosing ruff rules, or replacing bandit or flake8-async: `references/ruff-rule-families-replacing-bandit-and-flake8-async.md`
+Choosing, configuring, or changing the type checker: `references/mypy-pyright-pyrefly-and-ty-choice.md`
+Adding security rules that follow request data: `references/semgrep-taint-rules-and-codeql-choice.md`
+Adopting or suppressing a rule, ordering CI, or giving agents a check: `references/lint-rule-adoption-pre-commit-and-ci-order.md`
+Guarding module boundaries, or finding unused code and packages: `references/import-linter-tach-deptry-and-vulture.md`
 
 # Reasoning Principles
 

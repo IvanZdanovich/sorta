@@ -30,7 +30,7 @@ FIXED_BOTTOM_BAR_HEIGHT_ADDED_TO_PAGE_END — Reserve the bar's height plus `env
 Wrong: leave the content as it was. The last row and its button stay under the bar.
 Check: scrolled to the end, the last element is fully above the bar.
 
-SIDEWAYS_SCROLL_STRIP_UNDER_HALF_OF_SCREEN_HEIGHT — Baymard found that 53% of the shopping apps it tested break this limit.
+SIDEWAYS_SCROLL_STRIP_UNDER_HALF_OF_SCREEN_HEIGHT — A thumb needs room outside the strip to scroll the page; half is a starting point.
 Wrong: use a carousel of tall cards. People who try to scroll down move it sideways or open a card by mistake.
 Check: each strip takes less than half of the height of a 667-pixel screen.
 

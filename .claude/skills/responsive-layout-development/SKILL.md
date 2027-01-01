@@ -10,9 +10,7 @@ When entries conflict or none applies, choose the layout that lets content set i
 
 # References
 
-| Situation                                                           | File                                                          |
-| ------------------------------------------------------------------- | ------------------------------------------------------------- |
-| Taps, the on-screen keyboard, or browser bars feel wrong on a phone | `references/phone-tap-highlight-keyboard-and-browser-bars.md` |
+Taps, the on-screen keyboard, or browser bars feel wrong on a phone: `references/phone-tap-highlight-keyboard-and-browser-bars.md`
 
 # Reasoning Principles
 

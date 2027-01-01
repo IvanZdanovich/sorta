@@ -18,7 +18,9 @@
     "responsive-layout-development": "^3.0.0",
     "web-accessibility-spec": "^3.0.0",
     "web-ux-testing": "^3.0.0",
-    "software-supply-chain-security": "^2.0.0"
+    "software-supply-chain-security": "^2.0.0",
+    "web-visual-design": "^2.0.0",
+    "modern-html-css-development": "^2.0.0"
   },
   "rules": {},
   "agents": {},

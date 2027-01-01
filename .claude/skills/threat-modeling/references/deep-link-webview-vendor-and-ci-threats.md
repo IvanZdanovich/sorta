@@ -8,7 +8,6 @@ Why: the 2025 Nx compromise stole a publish token through a `pull_request_target
 VENDOR_CAN_BE_BREACHED_ITS_DATA_LISTED — Do it for each vendor SDK and API.
 Wrong: treat the vendor as trusted. Its copy of your customer data is a store you do not control.
 Check: each vendor has a list of the data it receives.
-Why: the 2026 DBIR counts third parties in 48% of breaches, against 30% a year earlier.
 
 OAUTH_RETURN_BY_VERIFIED_HTTPS_LINK_OR_PKCE — Host the domain file; a custom scheme always needs PKCE, as RFC 8252 says.
 Wrong: use a private-use scheme. Several apps can register it, so another app can receive the code.

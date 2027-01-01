@@ -13,10 +13,10 @@ When entries conflict or none applies, choose the narrower scope and the reading
 FLOW: READ → SCREEN → [ORDER] → COMPRESS → MERGE → NAME → VALIDATE ↺ COMPRESS
 
 READ — Read `.claude/rules/guidance-files.md` before you write the first point.
-Done when you know the point format, the section order, and the checks. The rule loads by itself only when the agent opens a matching file, and a new rule file does not exist yet.
+Done when you know the point format, the section order, and the checks. The rule loads by itself when you read, write, or edit a matching file. For a new file, that is after the first draft.
 
-SCREEN — Screen each piece of guidance before you write it, and check its claims with `references/rule-claim-checking-wording-strength-and-trials.md`.
-Done when each piece is kept, dropped, or sent elsewhere. Would a capable agent get it wrong without help? If not, drop it. Can a file pattern name its files? If not, write a skill. Can a linter or a hook check it? If yes, send it there. Is it background with no edit behind it? If yes, put it in `docs/`. Stop if nothing is kept.
+SCREEN — Screen each piece of guidance, after you look for missing pieces with `references/rule-point-reason-tests-and-blind-spot-passes.md`.
+Done when each piece, old points included, was tested by its own reason, then kept, changed, dropped, or sent elsewhere. Would a capable agent get it wrong without help? If not, drop it. Can a file pattern name its files? If not, write a skill. Can a linter or a hook check it? If yes, send it there. Is it background with no edit behind it? If yes, put it in `docs/`. Stop if nothing is kept.
 
 ORDER — Order the kept pieces into `# Steps` wherever one edit must come before another.
 Done when every piece that says first, then, before, or after is a step, or the rule has no Steps. Does an edit fail or cause harm when done before another? If yes, make each a step. If not, keep it a principle.
@@ -47,10 +47,9 @@ Done when one full run passes every check. Return to COMPRESS when a fix changes
 
 # References
 
-| Situation                                                            | File                                                            |
-| -------------------------------------------------------------------- | --------------------------------------------------------------- |
-| Checking a claim, choosing how firmly to word it, or running a trial | `references/rule-claim-checking-wording-strength-and-trials.md` |
-| Choosing or changing a filename, the frontmatter, or a glob          | `references/rule-filename-and-paths-glob-frontmatter.md`        |
+Testing a point by its reason, or finding missing ones: `references/rule-point-reason-tests-and-blind-spot-passes.md`
+Checking a claim, choosing how firmly to word it, or running a trial: `references/rule-claim-checking-wording-strength-and-trials.md`
+Choosing the scope, filename, frontmatter, or a glob: `references/rule-filename-and-paths-glob-frontmatter.md`
 
 # Reasoning Principles
 
@@ -62,13 +61,10 @@ POINT_ONLY_WHERE_CAPABLE_AGENT_FAILS_ON_THIS_FILE_KIND — Keep a surprising res
 Wrong: restate the official docs. Every matching read loads a line that changes nothing.
 Check: no point states what a capable agent does on these files without being told.
 
-RULE_LOADS_ONLY_WHEN_AGENT_READS_MATCHING_FILE — Creating a file, running a command, and making a commit match nothing.
-Wrong: keep guidance for those moments only in a rule. It never loads; use a skill or a hook.
-Check: each point is needed only after the agent reads a matching file.
-
-PATHS_SCOPED_BY_DEFAULT_UNSCOPED_ONLY_IF_REPO_WIDE — An unscoped rule loads in every session.
-Wrong: fill an unscoped rule with detail for one kind of file. Every session pays for it.
-Check: each file without `paths` holds only conventions for the whole repo.
+RULE_LOADS_ON_READ_WRITE_OR_EDIT_NOT_ON_SHELL_OR_COMMIT — For a new file, it arrives with the first write.
+Wrong: rely on it for a new file's first draft. Two of four first writes ignored the rule, and the agent repaired them in a second edit.
+Check: guidance needed before a file exists is in a skill, or the skill says to read a matching file first.
+Why: after reading a neighbouring file first, four of four first writes followed the rule.
 
 MAIN_TASK_OF_REPO_GETS_DETAILED_RULES_NOT_ONE_SKILL — In a test automation repo, test files deserve rules of their own.
 Wrong: cover them with one general skill. The work the repo exists for gets the least exact guidance.
@@ -77,14 +73,6 @@ Check: the files the repo mostly produces have a path-scoped rule.
 LINTABLE_PATTERN_IN_LINT_RULE_WITH_REASON_AND_FIX — A lint rule fails the build, while prose holds only while the model notices it.
 Wrong: cut a checkable point without writing its lint rule. Nothing guards it any more.
 Check: no point states a pattern that a linter could find.
-
-ONE_TOPIC_PER_RULE_FILE — Unrelated conventions need a rule of their own.
-Wrong: let them share a file. They load together and cannot get different scopes without splitting it.
-Check: every point fits the topic in the filename.
-
-WORKFLOW_STAGE_AS_RULE_ON_PATHS_THAT_STAGE_WRITES — The skill keeps the order, and each rule holds only its stage's detail.
-Wrong: restate the whole workflow in each stage rule. Every matching file reloads all of it.
-Check: no stage rule describes another stage.
 
 STEP_ONLY_IF_WRONG_ORDER_CAUSES_DEFECT — Building an index before the transactions it waits on have ended is such an order.
 Wrong: turn order-free conventions into steps. The list hides the steps whose order matters.

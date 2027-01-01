@@ -19,7 +19,7 @@ QUESTION — Question whether the request needs code at all, using `ELEMENT_KEPT
 Done when the need is confirmed, or the work stops with the reason no code is needed. If you leave it until after REUSE, the search is spent on something nobody had to build.
 
 REUSE — Reuse the first option of `NO_CODE_REPO_STDLIB_NATIVE_DEPENDENCY_ONE_LINER_FIRST` that works, naming the option taken.
-Done when one option is chosen and every cheaper one is ruled out. If you leave them unnamed, a later reader cannot tell which options were ruled out or why.
+Done when one option is chosen and every cheaper one is ruled out. Left unnamed, a later reader cannot tell which options were ruled out.
 
 SHRINK — Shrink the new code to the minimum, cutting anything with no current caller.
 Done when every branch, parameter, and option has a caller. If you leave them in, the diff carries paths nothing reaches and nothing tests.
@@ -35,20 +35,18 @@ Done when one full run passes every check.
 
 # References
 
-| Situation                                                              | File                                                         |
-| ---------------------------------------------------------------------- | ------------------------------------------------------------ |
-| Adding, sharing, or removing a function, interface, or layer           | `references/when-to-extract-inline-or-merge-abstractions.md` |
-| Making code faster, or adding a cache, queue, service, flag, or option | `references/reasons-to-add-a-cache-queue-service-or-flag.md` |
-| Reviewing existing code or a diff for what can go                      | `references/review-steps-and-labels-for-deletable-code.md`   |
+Adding, sharing, or removing a function, interface, or layer: `references/when-to-extract-inline-or-merge-abstractions.md`
+Making code faster, or adding a cache, queue, service, flag, or option: `references/reasons-to-add-a-cache-queue-service-or-flag.md`
+Reviewing existing code or a diff for what can go: `references/review-steps-and-labels-for-deletable-code.md`
 
 # Reasoning Principles
 
 NO_CODE_REPO_STDLIB_NATIVE_DEPENDENCY_ONE_LINER_FIRST — Rule them out in that order before you write new code.
 Wrong: start anywhere else in it. Code lands while a cheaper option was never tried.
-Check: every option before the one taken was ruled out, and that the option taken is named.
+Check: every option before the one taken was ruled out, and the option taken is named.
 
 FIX_IN_SHARED_FUNCTION_NOT_TICKETS_CALL_SITE — All callers route through it, so the change also reaches callers the request never named.
-Wrong: patch at the call site. Sibling callers stay broken and the same fix is repeated across the codebase one ticket at a time.
+Wrong: patch at the call site. Sibling callers stay broken and the same fix is repeated one ticket at a time.
 Check: the change sits at the shared function all callers route through rather than on one path.
 
 ONLY_CURRENT_REQUEST_BUILT — Rework later costs less than upkeep of a part nobody uses.

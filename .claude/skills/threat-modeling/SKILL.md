@@ -62,9 +62,9 @@ Wrong: stop at STRIDE. You can miss much.
 Check: the list has threats from the product's own domain.
 Why: in a three-year study, teams using STRIDE overlooked 64 to 69% of the threats, and 19 to 24% of those they reported were wrong.
 
-UNDESCRIBED_CHECK_ASSUMED_WEAK_AND_LABELLED — Write its threat with the word assumed, and ask the author.
+UNDESCRIBED_CHECK_ASSUMED_WEAK_AND_LABELLED — Write its threat with the word assumed, and name the test that would prove the check.
 Wrong: leave out the label. A guess reads as a fact.
-Check: every threat written for an undescribed check carries the word assumed and a question for the author.
+Check: every threat written for an undescribed check carries the word assumed and the test that settles it.
 Why: From notes that listed only endpoint names, the analyst still reported all 36 seeded flaws, and 333 of 388 findings carried the label.
 
 ONE_RESPONSE_MITIGATE_ELIMINATE_TRANSFER_ACCEPT — Transfer and accept need a named owner for the risk that remains.
@@ -88,12 +88,11 @@ Why: that held in 50 of 50 PostgreSQL 18.6 trials, and each atomic form gave exa
 WORKFLOW_STEP_CALLED_DIRECTLY_WITHOUT_EARLIER_ONES — Check the state stored on the server at each step; STRIDE has no prompt for this.
 Wrong: trust the path the client took. A caller can run a later step directly.
 Check: every multi-step workflow has a test that calls the last step first.
-Why: OWASP API6:2023 names unrestricted access to sensitive business flows, and STRIDE has no prompt for a skipped step.
+Why: OWASP API6:2023 names unrestricted access to sensitive business flows.
 
 OBJECT_ID_ENDPOINT_TESTED_WITH_SECOND_TENANT — Look also in caches, search indexes, exports, and background jobs.
 Wrong: test only as the owner. A missing tenant filter passes each such test.
 Check: every endpoint that takes an object id has a test where a second tenant's user gets a refusal and no data.
-Why: broken access control is first in OWASP 2025, found in 100% of tested applications.
 
 WRITE_ENDPOINT_LISTS_SETTABLE_FIELDS — Refuse role, tenant, and price from the request body.
 Wrong: a handler applies the body as one update. A member can send role=admin.

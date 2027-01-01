@@ -11,7 +11,7 @@ Write in the style of Effective Java, Effective Python, A Philosophy of Software
 
 PREFER_SIMPLICITY — Prefer simplicity over cleverness.
 PREFER_<STANCE_NAME> — Prefer <the stance this topic needs, such as one fast check on every change over several slow nightly ones>.
-PREFER_MEASUREMENT — Prefer measurement on <a seeded fixture, a real device, realistic load> and on real codebases over vendor claims and intuition.
+PREFER_MEASUREMENT — Prefer measurement on <a seeded fixture, a real device, realistic load> and on real codebases over intuition, and never use a paid or seller source as evidence.
 PREFER_FEW_TOOLS — Prefer <the platform's own primitives / one well-vetted package> over several.
 
 # Evidence
@@ -25,7 +25,7 @@ Re-measure a number only when its tool version changed or the unit's advice depe
 TAG_EVERY_FINDING — Tag every finding with one tag:
 
 - [M] measured with a published method by a party without a stake in the result, or a peer-reviewed paper
-- [V] vendor-run: measured by the project or company that benefits from the number
+- [V] seller-run or paid: published by, paid by, or tied to a party that gains from the claim; a lead to follow, never support for a finding
 - [RR] researcher-run for this study; name the hardware, OS and versions, and keep the script and fixture in the research notes
 - [D] documented semantics stated in the official documentation or changelog
 - [A] asserted: practitioner consensus or opinion with no published measurement
@@ -42,6 +42,17 @@ Ask why the trigger exists, then why that reason exists. Stop at a cause the uni
 
 JUDGE_CAUSES_IN_CONTEXT — For every cause, record where it was seen: tool version, AI model, project size, and who did the work.
 Compare that context with the target above. Keep the cause when they match, and say why. When they do not, move it to the list of dropped causes with the reason.
+
+TEST_EACH_RECOMMENDATION_BY_ITS_REASON — Write why it should work as a claim that a run can break, then try to break it.
+Try the wrong pattern and see its result. Try a case where the reason is absent, another case where it is present, and the recommendation together with those it may conflict with.
+Record a verdict: keep, narrow, widen, replace, or drop. Follow each surprise as a new lead.
+
+# Blind spots
+
+FOLLOW_UNLISTED_LEADS — While reading each source, note what it mentions that no topic below covers, and search for that next.
+SEARCH_FOR_FAILURE_OF_ADVICE — For each main recommendation, search for cases where it fails, was removed, or is disputed.
+SPEND_CAP_ON_DECISIONS — Add a lead to the study only when it is confirmed and changes a decision; list the other leads in the report.
+Never claim that the topic is covered because sources or lists agree.
 
 # Measurement
 
@@ -62,13 +73,15 @@ KEEP_RAW_OUTPUT — Keep the last raw output per measurement, its script and fix
 # Topics
 
 CAP_STUDY_SCOPE — At most eight topics. Strike every topic a no-guidance agent already got right in the baseline probe.
-END_TOPICS_WITH_DECISION — Each topic below ends with the decision it feeds, in one line. The reader strikes any topic whose decision they do not need before the study starts.
+END_TOPICS_WITH_DECISION — Each topic below ends with the decision it feeds, in one line. Topics that feed no decision are struck already, and listed below with the reason.
 Research and analyse:
 
 01. <topic: what it is, what each option costs> → decides: <the choice>
 02. <topic> → decides: <the choice>
 ...
 NN. <the topic> as used by AI coding agents: which mistakes agents make most, and published evidence → decides: <the rules that prevent them>
+
+Struck: <topic>, because <the decision it does not change, or the probe that got it right>
 
 # Deliverables
 
@@ -87,14 +100,15 @@ ITEM_FORMAT — Format each Item as `Item N:` with these fields:
 
 - Principle: one imperative line that could stand alone as a rule in an agent skill
 - Evidence: the tag, and the number with its version when there is one
-- Why it matters
+- Test: the reason as a claim, the case that tried to break it, the verdict, and its tag; or "untested"
+- Why it matters: what a person sees go wrong without it
 - Cause: the reason behind the failure this Item prevents, its tag, and why its context fits the target; leave it out when the Item prevents no failure
 - Correct pattern, with a short example where it clarifies
 - Incorrect pattern
 - Tradeoffs
 - Recommendation
 
-SHORT_ITEM_WHEN_NOT_DECISIVE — Give an Item backed only by [A] or [I] evidence, or one that does not change a decision, just Principle, Evidence, Why it matters and Cause.
+SHORT_ITEM_WHEN_NOT_DECISIVE — Give an Item backed only by [A] or [I] evidence, or one that does not change a decision, just Principle, Evidence, Test, Why it matters and Cause.
 
 FOCUS_AREAS — Cover small teams running a few services in production, long-lived code that must survive several major upgrades, and AI-assisted development.
 
@@ -103,6 +117,7 @@ FINAL_DELIVERABLES — End the report with:
 1. Code Review Checklist for <changes in this area>
 2. The list of what stayed unmeasured
 3. The list of dropped causes, each with the reason it does not fit the target
+4. Blind spots: each pass that ran, what it added, the leads not followed, and the parts of the topic nobody ran or read
 
 PRIORITISE — Prioritise <what matters in production> over <rule counts, novelty, popularity>.
 
@@ -114,6 +129,7 @@ KEEP_STUDY_FILES — Keep the research notes, fixtures, scripts and raw output i
 Adapt the prompt this way:
 
 - Name in the pin line only the tools the unit will name, so the study cannot skip one and pins nothing extra.
+- Turn the kept items of the SWEEP step into topics; name the other items under `COPY_EARLIER_WORK`, so the study does not look for them again.
 - Run the baseline probe before writing topics, and strike only the topics it exercised and got right.
 - Fill the target line from SCREEN; the study keeps or drops each cause by comparing it with that line.
 - Write one numbered topic per decision the unit will have to make, and state that decision after the arrow; a topic with no decision behind it becomes background the unit drops.

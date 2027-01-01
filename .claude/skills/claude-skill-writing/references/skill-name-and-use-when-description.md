@@ -47,3 +47,7 @@ Check: each word of the name matches the installed word for the same thing, and 
 PUBLISHED_NAME_FIXED_UNIQUE_CITATIONS_UPDATED_ON_RENAME — Rename only a name that fails `NAME_COMPLETES_USE_THE_FOLLOWING_SKILL_FOR`.
 Wrong: rename and leave the citations. Other skills, rules, and docs then lead nowhere.
 Check: the folder name equals the frontmatter `name`, and no other skill or rule has it.
+
+FRONTMATTER_NAME_DESCRIPTION_PLUS_ONLY_KEYS_THAT_ACT — Frontmatter is the settings block between the `---` lines at the top.
+Wrong: add a key for decoration. It looks like working configuration, and a rule hidden there never reaches the reader.
+Check: every key beyond `name` and `description` changes how the skill runs.

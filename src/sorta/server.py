@@ -97,6 +97,8 @@ def to_json(db, f, detail=False):
                              "date_source", "confidence", "analyzer", "error", "library_path", "issue", "issue_note", "proposed", "proposed_note", "custom_name")}
     out["tags"] = [f"{a}:{b}" for a, b in store.get_tags(db, f["id"])]
     meta = json.loads(f["meta"])
+    if f["kind"] == "document":
+        out["opening"] = re.sub(r"\s*\n\s*", "\n", f["body"][:600]).strip()[:240]  # drawn on its card
     if f["kind"] == "folder":
         out["file_count"] = meta.get("files", 0)
     if detail:

@@ -1,9 +1,8 @@
 # STRIDE session order, ranking, and model storage
 
-INTERNET_REACHABLE_FLOWS_BEFORE_INTERNAL — Insider paths come second.
+INTERNET_REACHABLE_FLOWS_BEFORE_INTERNAL — Anyone can reach them; insider paths come second.
 Wrong: start with an internal tool. The session ends before you reach the public endpoint.
 Check: the first flows in the list are public.
-Why: the 2026 Verizon DBIR (incidents to 31 October 2025) shows exploited vulnerabilities as the top entry route at 31% of breaches, with stolen credentials at 13%. Third-party involvement rose from 30% to 48%.
 
 STRIDE_BASE_LINDDUN_ONLY_FOR_PERSONAL_DATA — LINDDUN is a privacy pass that you add to STRIDE.
 Wrong: use LINDDUN or attack trees alone. Each missed flaws that STRIDE found.

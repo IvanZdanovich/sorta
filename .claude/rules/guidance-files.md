@@ -33,6 +33,14 @@ WHY_AND_COST_LINES_ONLY_IF_THEY_CHANGE_A_DECISION — `Why:` and `Cost:` are opt
 Wrong: add "Cost: a few more words" to every point. The one cost that matters is lost among them.
 Check: removing the line would change what a reader does in some case.
 
+WHY_LINE_NEVER_RESTATES_THE_RULE — Use it for a limit nobody can guess, such as "the importer reads only 5,000 rows".
+Wrong: "Why: larger files break this rule". Agents applied that rule where it had no purpose in 29 of 40 runs, against 14 with no reason.
+Check: the `Why:` line names a mechanism, a limit, or a result that no other line of the point holds.
+
+POINT_SURVIVED_A_TEST_OF_ITS_OWN_REASON — Before you write it, ask why it works, and try to prove that reason wrong.
+Wrong: write the reason down and move on. Four points of one rule read well, and each failed on a real database.
+Check: a run, the docs, or the source was looked at for each point that names a tool's behavior.
+
 ONE_RULE_PER_POINT — Two merged rules cannot be cited, checked, or removed one at a time.
 Wrong: `PIN_VERSION_AND_RUN_AUDIT`. A project that drops the audit also loses the pin.
 Check: the point still reads as one rule when a project drops its neighbours.
@@ -80,15 +88,19 @@ Check: `# Steps` opens with `FLOW:`, and each step is one verb, one sentence, an
 
 STEP_NAMES_REFERENCE_FILE_IT_NEEDS — A reference file is read only when the text sends the agent to it.
 Wrong: "FIX — Use the matching entry below." The agent must search every point, and all of them are loaded.
-Check: each file under `references/` is named by a step, a point, or the `# References` table.
+Check: each file under `references/` is named by a step, a point, or a line of `# References`.
 
 STEP_QUESTION_ONLY_WHERE_ANSWERS_LEAD_TO_DIFFERENT_ACTIONS — "Can a file pattern name the files? If yes, write a rule" is one example.
 Wrong: ask a question with one outcome. It only slows the reader down.
 Check: each question in a step has at least two answers that lead to different actions.
 
-REFERENCES_TABLE_SITUATION_TO_FILE_ONLY_TABLE_ALLOWED — Use no other table, bold, italics, or bullets in the main file.
+REFERENCES_ONE_LINE_PER_SITUATION_NO_TABLE_ANYWHERE — Write the situation, a colon, and the file; put facts with more fields in `a | b | c` lines.
+Wrong: use a Markdown table. The file lists of 81 skills cost 16,229 tokens as tables, and 11,580 as lines.
+Check: no file of the unit holds a separator row such as `| --- | --- |`, not even in a fenced example.
+
+MAIN_FILE_WITHOUT_BOLD_ITALICS_OR_BULLETS — The keys already carry the structure.
 Wrong: decorate every point. The markup marks nothing and hides the keys.
-Check: the main file holds no such markup outside `# References` and fenced examples.
+Check: the main file holds no such markup outside fenced examples.
 
 REFERENCE_FILENAME_SAYS_TOOLS_AND_DECISIONS_IN_3_TO_9_WORDS — The agent picks a file by its name, as in `database-pool-size-and-pgbouncer-transaction-mode.md`.
 Wrong: `tests.md`, `measuring.md`, or `security.md`. The name fits any skill, so the agent opens the wrong file or none.

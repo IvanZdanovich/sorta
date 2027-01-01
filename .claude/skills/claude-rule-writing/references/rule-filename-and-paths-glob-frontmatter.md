@@ -4,12 +4,16 @@ RULE_AT_CLAUDE_RULES_TOPIC_MD — The runtime loads rules only from that folder.
 Wrong: keep a rule anywhere else. It never loads.
 Check: the file is `.claude/rules/<topic>.md`, and every path it names exists in the repo that installs it.
 
-FRONTMATTER_ONLY_PATHS_EACH_GLOB_QUOTED_ON_OWN_LINE — Frontmatter is the settings block between the `---` lines; an unscoped rule has none.
-Wrong: put a value on the `paths:` line. The globs become one plain string, and the rule stops matching without any error.
-Check: `paths:` is alone on its line, and it is the only key.
+FRONTMATTER_ONLY_PATHS_AS_LIST_OR_COMMA_STRING — Frontmatter is the settings block between the `---` lines; an unscoped rule has none.
+Wrong: add other keys. The runtime ignores a key it does not know and reports nothing.
+Check: `paths` is the only key, with one glob per line unless the repo already uses another form.
 
-GLOB_DOUBLE_STAR_BRACES_ESCAPED_BRACKET — Use `**` for any depth, `{a,b}` for alternatives, and `\[` for a literal `[`.
-Wrong: leave a `[` unescaped. It starts a set of allowed characters, and the glob matches the wrong files.
+PATHS_YAML_PARSED_ONCE_OR_RULE_LOADS_FOR_EVERY_FILE — When the block does not parse, the runtime drops it and keeps the rule.
+Wrong: `"src/\[id\]/*.py"` in double quotes, where YAML rejects `\[`. The rule then loaded for `src/a.py` in 3 of 3 runs.
+Check: a YAML parser reads the block, and a session that reads an unmatched file does not know the rule.
+
+GLOB_DOUBLE_STAR_BRACES_SINGLE_QUOTED_ESCAPED_BRACKET — Use `**` for any depth, `{a,b}` for alternatives, and `'\['` for a literal `[`.
+Wrong: leave a `[` unescaped. It starts a set of allowed characters, and a rule on `src/[id]/*.py` never loaded for that folder.
 Check: a listing of each glob shows at least one file and no unrelated one.
 
 NAME_COMPLETES_APPLY_THE_FOLLOWING_RULE_TO — The phrase names the files it loads on, in at most four words.
@@ -44,3 +48,15 @@ Check: every word in the name matches the installed word for that stack or file 
 PUBLISHED_NAME_FIXED_UNIQUE_CITATIONS_UPDATED_ON_RENAME — Rename only a name that fails `NAME_COMPLETES_APPLY_THE_FOLLOWING_RULE_TO`.
 Wrong: rename and leave the citations. Other rules, skills, and docs then lead nowhere.
 Check: no other rule or skill has the name, and a search finds no citation of the old one.
+
+PATHS_SCOPED_BY_DEFAULT_UNSCOPED_ONLY_IF_REPO_WIDE — An unscoped rule loads in every session.
+Wrong: fill an unscoped rule with detail for one kind of file. Every session pays for it.
+Check: each file without `paths` holds only conventions for the whole repo.
+
+ONE_TOPIC_PER_RULE_FILE — Unrelated conventions need a rule of their own.
+Wrong: let them share a file. They load together and cannot get different scopes without splitting it.
+Check: every point fits the topic in the filename.
+
+WORKFLOW_STAGE_AS_RULE_ON_PATHS_THAT_STAGE_WRITES — The skill keeps the order, and each rule holds only its stage's detail.
+Wrong: restate the whole workflow in each stage rule. Every matching file reloads all of it.
+Check: no stage rule describes another stage.
