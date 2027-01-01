@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -89,17 +90,17 @@ class FolderJob:
         self.library = library
         self._lock = threading.Lock()
         self._stop = threading.Event()
-        self._state: dict[str, Any] = dict(running=False, phase="", done=0, total=0, name="", folder="", tasks=[], kinds=_kinds(scan.TYPES), error="", stopped=False)
+        self._state: dict[str, Any] = dict(running=False, phase="", done=0, total=0, name="", folder="", tasks=[], types=_types(scan.TYPES), error="", stopped=False)
 
     def _update(self, **fields):
         with self._lock:
             self._state.update(fields)
 
-    def start(self, folder: Path, tasks: list[str], again: bool = False, kinds: list[str] | None = None):
+    def start(self, folder: Path, tasks: list[str], again: bool = False, types: list[str] | None = None):
         """Read a folder for these tasks. `again` also re-reads what is known, except what the user corrected.
 
-        Only the types in `kinds` are read now. The others are found and counted, and wait until they are asked for."""
-        now = list(scan.TYPES) if kinds is None else kinds
+        Only the types in `types` are read now. The others are found and counted, and wait until they are asked for."""
+        now = list(scan.TYPES) if types is None else types
         if not now or not set(now) <= set(scan.TYPES):
             raise ValueError("Choose at least one type of file to read")
         if not tasks or not set(tasks) <= set(TASKS):
@@ -109,17 +110,17 @@ class FolderJob:
                 raise ValueError("Sorta is still reading a folder. Wait for it, or stop it first")
             self._stop.clear()
             self._state.update(running=True, phase="scan", done=0, total=0, name="", folder=str(folder), tasks=[t for t in TASKS if t in tasks],
-                               kinds=_kinds(now), error="", stopped=False)
+                               types=_types(now), error="", stopped=False)
         threading.Thread(target=self._run, args=(folder, "sort" in tasks, again), daemon=True).start()
 
-    def set_kind(self, kind: str, on: bool):
+    def set_type(self, type_: str, on: bool):
         """Put off a type of file while a folder is read, or take it back. The file being read is finished first."""
         with self._lock:
             if not self._state["running"] or self._state["phase"] == "end":
                 raise ValueError("The reading has already ended")
-            if kind not in scan.TYPES:
+            if type_ not in scan.TYPES:
                 raise ValueError("Choose at least one type of file to read")
-            self._kind(kind)["on"] = on
+            self._type(type_)["on"] = on
 
     def stop(self):
         self._stop.set()
@@ -129,28 +130,28 @@ class FolderJob:
         if self._stop.is_set():
             raise Stopped
 
-    def _kind(self, kind: str) -> dict[str, Any]:
-        return next(k for k in self._state["kinds"] if k["kind"] == kind)
+    def _type(self, type_: str) -> dict[str, Any]:
+        return next(t for t in self._state["types"] if t["type"] == type_)
 
     def _next(self, waiting: dict[str, set[int]]) -> str:
         """The type to read now. Empty at the end, after which none can be taken back."""
         with self._lock:
-            kind = next((k["kind"] for k in self._state["kinds"] if k["on"] and waiting[k["kind"]]), "")
-            self._state.update(phase="analyze" if kind else "end", kind=kind, name="")
-            return kind
+            type_ = next((t["type"] for t in self._state["types"] if t["on"] and waiting[t["type"]]), "")
+            self._state.update(phase="analyze" if type_ else "end", type=type_, name="")
+            return type_
 
     def _read(self, db, inside: set[int], again: bool, sorting: bool):
         """Read one type of file after the other. The choice of types can change after every file."""
         waiting = _to_read(db, inside, again, sorting)
         with self._lock:
-            for k in self._state["kinds"]:
-                k["total"] = len(waiting[k["kind"]])
-        while kind := self._next(waiting):
-            _queue(db, waiting[kind])
+            for t in self._state["types"]:
+                t["total"] = len(waiting[t["type"]])
+        while type_ := self._next(waiting):
+            _queue(db, waiting[type_])
             with contextlib.suppress(PutOff):
-                self._read_kind(db, kind, waiting[kind])
+                self._read_type(db, type_, waiting[type_])
 
-    def _read_kind(self, db, kind: str, ids: set[int]):
+    def _read_type(self, db, type_: str, ids: set[int]):
         clock = None
 
         def progress(n, total, f):
@@ -159,12 +160,12 @@ class FolderJob:
                 ids.discard(f["id"])
             now = monotonic()
             with self._lock:
-                k = self._kind(kind)
-                k["done"] = k["total"] - len(ids)
+                t = self._type(type_)
+                t["done"] = t["total"] - len(ids)
                 if clock is not None:  # the first file also waits for the model to start
-                    k["timed"] += 1
-                    k["seconds"] += now - clock
-                clock, on = now, k["on"]
+                    t["timed"] += 1
+                    t["seconds"] += now - clock
+                clock, on = now, t["on"]
             self._step(name=f["name"] if f else "")
             if not on:
                 raise PutOff
@@ -172,11 +173,11 @@ class FolderJob:
         analyze(db, self.library / ".sorta", only=ids, progress=progress)
         ids.clear()  # also those that left the catalogue meanwhile
         with self._lock:
-            self._kind(kind)["done"] = self._kind(kind)["total"]
+            self._type(type_)["done"] = self._type(type_)["total"]
 
     def _remember_pace(self, db):
         with self._lock:
-            timed = {k["kind"]: k["seconds"] / k["timed"] for k in self._state["kinds"] if k["timed"] >= PACE_FROM}
+            timed = {t["type"]: t["seconds"] / t["timed"] for t in self._state["types"] if t["timed"] >= PACE_FROM}
         if timed:
             store.save_setting(db, "pace", dict(model=llm.current(), seconds=_pace(db) | timed))
 
@@ -207,18 +208,18 @@ class FolderJob:
 
     def snapshot(self, db) -> dict:
         with self._lock:
-            state: dict[str, Any] = dict(self._state) | dict(kinds=[dict(k) for k in self._state["kinds"]])
-        known = _pace(db)
-        for k in state["kinds"]:
-            timed, seconds = k.pop("timed"), k.pop("seconds")
-            k["pace"] = seconds / timed if timed >= PACE_FROM else known.get(k["kind"], 0)  # seconds for one file, 0 if not known yet
+            state: dict[str, Any] = dict(self._state) | dict(types=[dict(t) for t in self._state["types"]])
+        pace = _pace_of(db)
+        for t in state["types"]:
+            timed, seconds = t.pop("timed"), t.pop("seconds")
+            t["pace"] = seconds / timed if timed >= PACE_FROM else pace(t["type"])
         if state["folder"] and not state["running"]:
             state["found"] = summary(db, Path(state["folder"]))
         return state
 
 
-def _kinds(on) -> list[dict[str, Any]]:
-    return [dict(kind=kind, on=kind in on, done=0, total=0, timed=0, seconds=0.0) for kind in scan.TYPES]
+def _types(on) -> list[dict[str, Any]]:
+    return [dict(type=type_, kind=scan.kind_of(type_), on=type_ in on, done=0, total=0, timed=0, seconds=0.0) for type_ in scan.TYPES]
 
 
 def _pace(db) -> dict[str, float]:
@@ -227,13 +228,46 @@ def _pace(db) -> dict[str, float]:
     return saved["seconds"] if saved and saved["model"] == llm.current() else {}
 
 
+def _pace_of(db) -> Callable[[str], float]:
+    """Seconds for one file of a type. Until it is timed, it counts like the others of its kind. 0 if none of them is known."""
+    known = _pace(db)
+    kinds: dict[str, list[float]] = {}
+    for type_, seconds in known.items():
+        kinds.setdefault(scan.kind_of(type_), []).append(seconds)
+
+    def pace(type_: str) -> float:
+        alike = kinds.get(scan.kind_of(type_), [])
+        return known.get(type_) or (sum(alike) / len(alike) if alike else 0)
+    return pace
+
+
+def types_in(db, library: Path, folder: Path) -> list[dict[str, Any]]:
+    """The types of file in a folder, before anything is read: from names, sizes and dates only, without AI."""
+    known = {r["path"]: r for r in db.execute("SELECT p.path, p.size, p.mtime, f.status FROM paths p JOIN files f ON f.id=p.file_id")}
+    found: dict[str, list[int]] = {}
+    for item, path in scan.walk(folder, library.resolve()):
+        seen = known.get(str(path))
+        read = seen is not None and seen["status"] not in ("pending", "error")
+        type_ = "folder"
+        if item == "file":
+            type_ = path.suffix.lower().lstrip(".")
+            if type_ not in scan.EXT_KIND or (now := scan.state_of(path)) is None:
+                continue
+            read = read and seen is not None and (seen["size"], seen["mtime"]) == now
+        counts = found.setdefault(type_, [0, 0])
+        counts[0] += 1
+        counts[1] += not read
+    pace = _pace_of(db)
+    return [dict(type=t, kind=scan.kind_of(t), total=found[t][0], unread=found[t][1], pace=pace(t)) for t in scan.TYPES if t in found]
+
+
 def _to_read(db, inside: set[int], everything: bool, sorting: bool) -> dict[str, set[int]]:
     """What the AI has to read, by type. Of what it has read before: all on request, otherwise items sorted into groups that have changed since."""
     now = fingerprint(groups.Groups(db))
-    found: dict[str, set[int]] = {kind: set() for kind in scan.TYPES}
-    for f in db.execute("SELECT id, kind, status, read_with FROM files WHERE status IN ('pending','error') OR status='analyzed' AND edited=0"):
+    found: dict[str, set[int]] = {type_: set() for type_ in scan.TYPES}
+    for f in db.execute("SELECT id, kind, ext, status, read_with FROM files WHERE status IN ('pending','error') OR status='analyzed' AND edited=0"):
         if f["id"] in inside and (f["status"] != "analyzed" or everything or sorting and f["read_with"] and f["read_with"] != now):
-            found[f["kind"]].add(f["id"])
+            found[scan.type_of(f)].add(f["id"])
     return found
 
 
@@ -320,7 +354,7 @@ def summary(db, folder: Path) -> dict:
     found: dict[str, Any] = dict(total=len(ids), waiting=0, confident=0, flagged=0, failed=0, unread={}, earlier=0, outdated=0, models=[])
     readers = set()
     now = fingerprint(groups.Groups(db))
-    for f in db.execute("SELECT id, kind, status, confidence, issue, read_with, edited, analyzer FROM files"):
+    for f in db.execute("SELECT id, kind, ext, status, confidence, issue, read_with, edited, analyzer FROM files"):
         if f["id"] not in ids:
             continue
         if f["status"] == "missing":
@@ -333,7 +367,7 @@ def summary(db, folder: Path) -> dict:
         found["outdated"] += f["status"] == "analyzed" and bool(f["read_with"]) and f["read_with"] != now and not f["edited"]
         found["failed"] += f["status"] == "error"
         if f["status"] == "pending":
-            found["unread"][f["kind"]] = found["unread"].get(f["kind"], 0) + 1
+            found["unread"][scan.type_of(f)] = found["unread"].get(scan.type_of(f), 0) + 1
         if f["status"] == "analyzed" and not f["edited"]:
             readers.add(f["analyzer"])
     found["models"] = sorted(readers - {""})  # without files that no model can read

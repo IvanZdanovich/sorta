@@ -2,9 +2,9 @@
 
 ## 0.5.0 - 2027-01-01
 
-- **The AI reads one type of file after the other**: documents, photos, videos, then whole folders. Choose under Start which types it
-  reads now. While it reads, you see how many files of each type there are and about how long they take, and can put a type off or take
-  it back. Types that wait have a **Read now** button. In the terminal: `sorta analyze --types document,photo`.
+- **Choose which file types the AI reads now**, by extension, such as PDF, JPG or MP4. Start lists the types of a folder with their number
+  of files before anything is read. The AI then reads one type after the other. While it reads, you see about how long each type takes, and
+  can put a type off or take it back. Types that wait are read later with one click. In the terminal: `sorta analyze --types pdf,jpg`.
 
 ## 0.4.1 - 2026-12-31
 

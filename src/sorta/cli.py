@@ -43,13 +43,13 @@ def _scan(db, library, paths, auto_folders=True, as_folders=False):
         print(f"{c['cloud_only']} skipped because they are only in iCloud (download them in Finder first)")
 
 
-def _analyze(db, state, use_llm, limit=None, following="Next: sorta review", kinds=None):
-    c = analyze(db, state, use_llm, limit, _progress, kinds=kinds or scan.TYPES)
+def _analyze(db, state, use_llm, limit=None, following="Next: sorta review", types=None):
+    c = analyze(db, state, use_llm, limit, _progress, types=types or scan.TYPES)
     print(f"{c['analyzed']} analyzed, {c['failed']} failed" + (f". {following}" if following else ""))
-    if kinds:
-        left = db.execute("SELECT kind, count(*) n FROM files WHERE status='pending' GROUP BY kind ORDER BY kind").fetchall()
+    if types:
+        left = db.execute("SELECT CASE kind WHEN 'folder' THEN kind ELSE ext END type, count(*) n FROM files WHERE status='pending' GROUP BY type ORDER BY type").fetchall()
         if left:
-            print("Waiting: " + ", ".join(f"{r['n']} {r['kind']}" for r in left) + ". Read them with: sorta analyze")
+            print("Waiting: " + ", ".join(f"{r['n']} {r['type']}" for r in left) + ". Read them with: sorta analyze")
     flagged = db.execute("SELECT count(*) FROM files WHERE issue<>'' AND status='analyzed'").fetchone()[0]
     if flagged:
         print(f"{flagged} look damaged, poor or near-identical. See them with: sorta triage --dry-run")
@@ -77,7 +77,7 @@ def _confirmed(question: str) -> bool:
 def _organize(db, library: Path, state: Path, args):
     """Scan, analyze, show the plan and file it after one confirmation. Only touches items from the given folders."""
     _scan(db, library, args.paths, auto_folders=not args.no_auto_folders, as_folders=args.folders)
-    _analyze(db, state, not args.no_llm, following="", kinds=args.types)
+    _analyze(db, state, not args.no_llm, following="", types=args.types)
     inside, known = scan.inside(db, args.paths), groups.Groups(db)
     waiting = [f for f in db.execute("SELECT * FROM files WHERE status IN ('analyzed','approved') ORDER BY date, name, id")
                if f["id"] in inside]
@@ -218,14 +218,16 @@ def _doctor():
     return 0 if ok else 1
 
 
-TYPES_HELP = "read only these types now, such as document,photo; the others wait (document, photo, video, folder)"
+TYPES_HELP = "read only these file types now, such as pdf,jpg; the others wait (document, photo and video stand for all of a kind, folder for whole folders)"
 
 
 def _types(raw: str) -> list[str]:
-    kinds = raw.split(",")
-    if not set(kinds) <= set(scan.TYPES):
-        raise argparse.ArgumentTypeError(f"choose from {', '.join(scan.TYPES)}, with commas between them")
-    return kinds
+    types: list[str] = []
+    for word in (w.strip().lower().lstrip(".") for w in raw.split(",")):
+        if word not in scan.KINDS and word not in scan.TYPES:
+            raise argparse.ArgumentTypeError(f"{word or 'nothing'} is not a type that Sorta reads. Choose from {', '.join([*scan.KINDS, *scan.TYPES])}")
+        types += scan.KINDS[word].split() if word in scan.KINDS else [word]
+    return types
 
 
 def _count(raw: str) -> int:
@@ -390,14 +392,15 @@ def _dispatch(db, library: Path, state: Path, args):
         _scan(db, library, args.paths, auto_folders=not args.no_auto_folders, as_folders=args.folders)
     elif args.cmd == "import":
         _scan(db, library, args.paths, auto_folders=not args.no_auto_folders, as_folders=args.folders)
-        _analyze(db, state, not args.no_llm, kinds=args.types)
+        _analyze(db, state, not args.no_llm, types=args.types)
     elif args.cmd == "organize":
         return _organize(db, library, state, args)
     elif args.cmd == "analyze":
         if args.redo:
-            db.executemany("UPDATE files SET status='pending' WHERE status='analyzed' AND kind=?", [(k,) for k in args.types or scan.TYPES])
+            again = [(f["id"],) for f in db.execute("SELECT id, kind, ext FROM files WHERE status='analyzed'") if scan.type_of(f) in (args.types or scan.TYPES)]
+            db.executemany("UPDATE files SET status='pending' WHERE id=?", again)
             db.commit()
-        _analyze(db, state, not args.no_llm, args.limit, kinds=args.types)
+        _analyze(db, state, not args.no_llm, args.limit, types=args.types)
     elif args.cmd == "review":
         from .server import serve
         serve(library, args.port, None if args.no_open else webbrowser.open)

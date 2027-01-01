@@ -16,7 +16,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from . import db as store
-from . import batch, faces, folder_job, groups, llm, names, organize, people, presence, rules, search, workflow
+from . import batch, faces, folder_job, groups, llm, names, organize, people, presence, rules, scan, search, workflow
 from .analyze import parse_date
 from .extract import ExtractError, MediaHelper
 from .taxonomy import parse_tag
@@ -84,6 +84,12 @@ def text_list(body, key) -> list[str]:
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
         raise BadRequest(f"The value for {key} must be a list of texts")
     return value
+
+
+def chosen_types(body) -> list[str]:
+    """The file types to read now: those named, or all except those left for later."""
+    later = text_list(body, "later")
+    return text_list(body, "types") if "types" in body else [t for t in scan.TYPES if t not in later]
 
 
 def to_json(db, f, detail=False):
@@ -387,6 +393,8 @@ def make_server(library: Path, port=0):
                 look(db)
             if path == "/api/start":
                 return self.reply(start_page(db))
+            if path == "/api/start/types":
+                return self.reply(folder_job.types_in(db, library, folder_job.source_folder(args.get("folder", ""), library)))
             if path == "/api/ai":
                 return self.reply(ai_page())
             if path == "/api/proposals":
@@ -488,10 +496,10 @@ def make_server(library: Path, port=0):
                     db, library, body.get("move") is True, set(search.ids(db, text(body, "q"))) if "q" in body else None, report)))
             if path == "/api/start":
                 reading.start(folder_job.source_folder(text(body, "folder", ""), library), text_list(body, "tasks"), body.get("again") is True,
-                              text_list(body, "kinds") if "kinds" in body else None)
+                              chosen_types(body))
                 return self.reply(start_page(db))
-            if path == "/api/start/kind":
-                reading.set_kind(text(body, "kind"), body.get("on") is True)
+            if path == "/api/start/type":
+                reading.set_type(text(body, "type"), body.get("on") is True)
                 return self.reply(start_page(db))
             if path == "/api/start/stop":
                 reading.stop()
