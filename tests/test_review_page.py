@@ -1776,7 +1776,10 @@ class SelectionTest(PageTest):
     def test_the_keyboard_selects_and_clears(self):
         self.add(2)
         page = self.open()
+        self.expect_title("Invoice 000")  # opened by itself
         page.keyboard.press("j")
+        self.expect_title("Invoice 001")
+        page.keyboard.press("k")
         self.expect_title("Invoice 000")
         page.keyboard.press("x")
         self.expect_text("#total", "1 of 2 items selected")
