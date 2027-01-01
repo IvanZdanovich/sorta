@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0 - 2027-01-01
+
+- **Choose which file types the AI reads now**, by extension, such as PDF, JPG or MP4. Start lists the types of a folder with their number
+  of files before anything is read. The AI then reads one type after the other. While it reads, you see about how long each type takes, and
+  can put a type off or take it back. Types that wait are read later with one click. In the terminal: `sorta analyze --types pdf,jpg`.
+
 ## 0.4.1 - 2026-12-31
 
 - **Examples of a person are kept apart from your files**, with their own cut-out pictures. Before, they were lost when Sorta dropped a

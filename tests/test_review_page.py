@@ -14,7 +14,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from unittest import mock
 
-from sorta import analyze, faces, folder_job, llama, llm, names, organize, rules, safety, scan, server
+from sorta import analyze, extract, faces, folder_job, llama, llm, names, organize, rules, safety, scan, server
 from sorta import db as store
 
 HAVE_PLAYWRIGHT = all(importlib.util.find_spec(name) for name in ("playwright", "axe_playwright_python"))
@@ -1376,6 +1376,81 @@ class StartTest(PageTest):
         with mock.patch.object(llm, "check", side_effect=llm.LLMUnavailable("Ollama is not reachable")):
             self.button("Read this folder").click()
             self.expect_text("#r-notes", "Ollama is not reachable")
+
+    def slow_ai(self):
+        """An AI that finishes one file each time the gate is released."""
+        gate = threading.Semaphore(0)
+        self.addCleanup(gate.release, 50)
+        ask = llm.ask
+        self.enterContext(mock.patch.object(llm, "ask", lambda *a: (gate.acquire(timeout=10), ask(*a))[1]))
+        self.enterContext(mock.patch.object(analyze, "extract", lambda *a: extract.Extracted(text="Invoice 2024-03-12 ACME")))
+        return gate
+
+    def test_file_types_are_planned_put_off_and_read_later(self):
+        from playwright.sync_api import expect
+        gate = self.slow_ai()
+        self.files("a.txt", "b.txt", "c.jpg", "d.jpg", "e.mp4", "f.mp4", "g.heic")
+        page = self.open()
+        plan = page.locator("#s-kinds")
+        expect(plan).to_contain_text("Choose a folder first")
+        page.locator("#s-folder").fill(str(self.src))
+        page.locator("#s-folder").press("Tab")
+        expect(plan).to_contain_text("MP42")  # listed before anything is read
+        self.assertEqual(self.count("pending"), 0)
+        AccessibilityTest.scan(self, "plan by type")
+        plan.get_by_role("checkbox", name="Photos").uncheck()  # all photos at once
+        expect(plan.get_by_role("checkbox", name="JPG")).not_to_be_checked()
+        plan.get_by_role("checkbox", name="JPG").check()
+        self.assertTrue(plan.get_by_role("checkbox", name="Photos").evaluate("b=>b.indeterminate"))
+        plan.get_by_role("checkbox", name="MP4").uncheck()
+        self.begin("Tag for search")
+        self.expect_text("#w-title", "Reading TXT files: 0 of 2")
+        expect(plan.get_by_role("checkbox", name="JPG")).to_be_disabled()  # the boxes beside the progress count now
+        now = page.locator("#w-kinds")
+        self.assertEqual(now.locator("label").all_inner_texts(),
+                         ["TXT\n0 of 2 read", "JPG\n2 found, next", "HEIC\n1 found, for later", "MP4\n2 found, for later"])
+        AccessibilityTest.scan(self, "reading by type")
+        now.get_by_role("checkbox", name="JPG").uncheck()  # put off while the documents are read
+        expect(now).to_contain_text("JPG2 found, for later")
+        gate.release(2)
+        later = page.locator("#r-later")
+        expect(later.get_by_role("button")).to_have_text(["JPG (2)", "HEIC (1)", "MP4 (2)"])
+        self.expect_text("#msg", "Sorta has read the types you chose")
+        self.expect_text("#r-tabs", "Tag for search (2)")
+        expect(plan).to_contain_text("TXT2, all read")
+        gate.release(2)
+        self.button("JPG (2)").click()
+        self.expect_text("#r-tabs", "Tag for search (4)")
+        expect(later.get_by_role("button")).to_have_text(["HEIC (1)", "MP4 (2)"])
+        expect(plan.get_by_role("checkbox", name="JPG")).to_be_checked()
+        page.reload()
+        expect(plan.get_by_role("checkbox", name="MP4")).not_to_be_checked()  # still waits
+        expect(plan.get_by_role("checkbox", name="JPG")).to_be_checked()
+
+    def test_a_type_can_be_taken_back_and_at_least_one_is_needed(self):
+        from playwright.sync_api import expect
+        gate = self.slow_ai()
+        self.files("a.txt", "b.jpg")
+        page = self.open(size=NARROW)
+        plan = page.locator("#s-kinds")
+        page.locator("#s-folder").fill(str(self.src))
+        page.locator("#s-folder").press("Tab")
+        for name in ("TXT", "JPG"):
+            plan.get_by_role("checkbox", name=name).uncheck()
+        self.begin("Tag for search")
+        self.expect_text("#msg", "Choose at least one type of file to read")
+        plan.get_by_role("checkbox", name="TXT").check()
+        self.button("Read this folder").click()
+        self.expect_text("#w-kinds", "JPG1 found, for later")
+        page.locator("#w-kinds").get_by_role("checkbox", name="JPG").check()
+        self.expect_text("#w-kinds", "JPG1 found, next")
+        self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), page.viewport_size["width"])
+        gate.release(2)
+        self.expect_text("#r-tabs", "Tag for search (2)")
+        self.assertEqual(self.count("pending"), 0)
+        page.locator("#s-folder").fill("/no/such/folder")
+        page.locator("#s-folder").press("Tab")
+        expect(plan).to_contain_text("There is no folder at /no/such/folder")
 
     def test_support_link(self):
         link = self.open().get_by_role("link", name="Buy me a coffee")

@@ -740,7 +740,9 @@ const CLEAN={duplicate:"Identical copies",similar:"Near-identical photos",damage
 const SECTIONS={document:"Documents",media:"Photos and videos"};
 const SAMPLE={document:{yyyy:"2024",mm:"03",dd:"12",title:"Umowa_najmu_mieszkania",type:"contract",org:"acme",place:"warsaw",group:"contracts",unique:"4821",original:"scan 4821"},
   media:{yyyy:"2025",mm:"07",dd:"14",who:"Anna",title:"Cake_in_the_garden",event:"birthday",shot:"portrait",type:"photo",place:"lisbon",group:"events",unique:"4821",original:"IMG_4821"}};
-const wish={folder:"",tasks:new Set(["sort"]),config:null,job:null,view:"",clashes:false,move:false,open:new Set(),rule:null,group:{name:"",about:""}};
+const KINDS={document:"Documents",photo:"Photos",video:"Videos",folder:"Folders"};
+const typeName=t=>t==="folder"?"Whole folders":t.toUpperCase();
+const wish={folder:"",tasks:new Set(["sort"]),later:new Set(),types:null,config:null,job:null,view:"",clashes:false,move:false,open:new Set(),rule:null,group:{name:"",about:""}};
 const lists={},ticks={},shownRows={},ROWS=100;  // proposals by task, the user's own ticks, and how many rows are drawn
 let following=false,saving=Promise.resolve();
 const count=(n,one,many=one+"s")=>`${n} ${n===1?one:many}`;
@@ -750,27 +752,59 @@ async function openStart(){
   showPeople("start");
   const s=await api("/api/start");
   if(pane!=="start")return;
-  if(!wish.folder&&s.job.folder){wish.folder=s.job.folder;wish.tasks=new Set(s.job.tasks)}
+  if(!wish.folder&&s.job.folder){wish.folder=s.job.folder;wish.tasks=new Set(s.job.tasks);wish.later=new Set(s.job.types.filter(t=>!t.on&&t.done<t.total).map(t=>t.type))}
   wish.config=s.config;drawStart(s);await Promise.all([drawWork(s.job),overview()]);
 }
+/** List the file types of the chosen folder. This needs no AI. */
+async function loadTypes(){
+  const folder=wish.folder,box=$("s-kinds");if(!box)return;
+  const note=text=>box.replaceChildren(el("p",{className:"dim",textContent:text}));
+  if(wish.typesOf!==folder)wish.types=null;  // the list of the same folder stays until the new one is there
+  wish.typesOf=folder;
+  if(!folder.trim())return note("Choose a folder first. Its file types are then listed here.");
+  if(!wish.types)note("Looking which file types are in the folder…");
+  let found,problem;
+  try{found=await request("/api/start/types?folder="+encodeURIComponent(folder))}catch(e){problem=e.message}
+  if(folder!==wish.folder||$("s-kinds")!==box)return;
+  if(problem){wish.types=null;return note(problem)}
+  wish.types=found;drawTypes();
+}
+function drawTypes(){
+  const box=$("s-kinds");if(!box||!wish.types)return;
+  if(!wish.types.length)return box.replaceChildren(el("p",{className:"dim",textContent:"No photos, videos or documents that Sorta can read were found in this folder."}));
+  box.replaceChildren(...Object.entries(KINDS).map(([kind,label])=>{
+    const types=wish.types.filter(t=>t.kind===kind);if(!types.length)return null;
+    const set=(type,on)=>{on?wish.later.delete(type):wish.later.add(type)};
+    const boxes=types.map(t=>el("input",{type:"checkbox",value:t.type,checked:!wish.later.has(t.type),onchange:e=>{set(t.type,e.target.checked);sum()}}));
+    const all=types.length>1?el("input",{type:"checkbox",onchange:()=>{boxes.forEach(b=>{b.checked=all.checked;set(b.value,all.checked)})}}):null;
+    const sum=()=>{if(all){all.checked=boxes.some(b=>b.checked);all.indeterminate=all.checked&&!boxes.every(b=>b.checked)}};sum();
+    return el("div",{className:"kinds",role:"group",ariaLabel:label},all?el("label",{className:"tick"},all,el("b",{textContent:label})):el("b",{textContent:label}),
+      ...types.map((t,i)=>el("label",{className:"tick"},boxes[i],el("span",{textContent:typeName(t.type)}),
+        el("span",{className:"dim",textContent:!t.unread?`${t.total}, all read`:(t.unread<t.total?`${t.unread} of ${t.total} not read`:String(t.total))+(t.pace?`, ${about(t.unread*t.pace)}`:"")}))))}).filter(Boolean));
+}
 const typedPatterns=()=>Object.fromEntries([...document.querySelectorAll("#people input[data-pattern]")].map(n=>[n.dataset.pattern,n.value]));
-const begin=again=>guard(async()=>{
+const about=seconds=>seconds<90?"about a minute":seconds<5400?`about ${Math.round(seconds/60)} minutes`:`about ${count(Math.round(seconds/3600),"hour")}`;
+/** Read the chosen folder: the ticked file types, or only those in `types`. */
+const begin=(again,types)=>guard(async()=>{
   await saving;
   const patterns=typedPatterns();if(Object.keys(patterns).length)await api("/api/config",{patterns});
-  const r=await api("/api/start",{folder:wish.folder,tasks:[...wish.tasks],again});
+  if(!types&&wish.types?.length&&wish.types.every(t=>wish.later.has(t.type)))throw new Error("Choose at least one type of file to read");
+  const r=await api("/api/start",{folder:wish.folder,tasks:[...wish.tasks],...(types?{types}:{later:[...wish.later]}),again});
   wish.folder=$("s-folder").value=r.job.folder;wish.config=r.config;
   for(const o of [lists,ticks,shownRows])for(const k in o)delete o[k];
   await drawWork(r.job);$("work").scrollIntoView({block:"start"});followReading();
 })();
 function drawStart(s){
-  const path=el("input",{id:"s-folder",value:wish.folder,placeholder:"~/Downloads",spellcheck:false,ariaLabel:"Folder",oninput:()=>{wish.folder=path.value}});
-  const use=folder=>{path.value=wish.folder=folder};
+  const path=el("input",{id:"s-folder",value:wish.folder,placeholder:"~/Downloads",spellcheck:false,ariaLabel:"Folder",oninput:()=>{wish.folder=path.value},onchange:()=>loadTypes()});
+  const use=folder=>{path.value=wish.folder=folder;loadTypes()};
   path.onkeydown=e=>{if(e.key==="Enter")begin(false)};
   $("people").replaceChildren(el("div",{className:"start"},
     el("h3",{textContent:"1. Choose a folder with photos and documents"}),
     el("div",{className:"row"},path,s.chooser?el("button",{type:"button",id:"s-choose",textContent:"Choose…",hint:"Opens the folder window of your computer",onclick:guard(async()=>{const r=await api("/api/choose-folder",{});if(r.folder)use(r.folder)})}):null),
     s.places.length?el("div",{className:"row"},...s.places.map(p=>el("button",{type:"button",textContent:p.name,hint:p.path,onclick:()=>use(p.path)}))):null,
     el("fieldset",{},el("legend",{textContent:"2. Choose what to do, one or more"}),el("div",{className:"tasks"},...TASKS.map(taskCard))),
+    el("fieldset",{id:"s-types"},el("legend",{textContent:"3. Choose which file types to read now"}),el("div",{id:"s-kinds"}),
+      el("p",{className:"dim",textContent:"One type is read after the other. The rest waits until you ask for it. You can change this beside the progress while Sorta reads."})),
     el("details",{id:"ai",className:"task",open:wish.open.has("ai"),ontoggle:e=>{e.target.open?wish.open.add("ai"):wish.open.delete("ai")}},el("summary",{id:"ai-now",textContent:"AI model"}),el("div",{id:"ai-form"})),
     el("p",{id:"s-rules",className:"dim"}),
     el("div",{className:"row"},el("button",{type:"button",id:"s-begin",className:"main",textContent:"Read this folder",hint:"Find out what is in it. No file is moved or renamed until you confirm",onclick:()=>begin(false)})),
@@ -778,6 +812,7 @@ function drawStart(s){
     el("div",{id:"work"})));
   guard(async()=>drawAI(await request("/api/ai")))();
   guard(loadRules)();
+  loadTypes();
 }
 /** Rules of the user, what Sorta suggests, and the file for another computer. */
 async function openWorkflows(){
@@ -919,13 +954,14 @@ function cleanSettings(c){
 async function drawWork(j){
   wish.job=j;
   if(pane!=="start"||!$("work"))return;
-  $("s-begin").disabled=j.running;
+  $("s-begin").disabled=$("s-types").disabled=j.running;
   if(j.running){
-    if(!$("w-stop"))$("work").replaceChildren(el("h3",{id:"w-title"}),el("progress",{id:"w-bar",ariaLabel:"Progress"}),el("p",{id:"w-now",className:"dim path"}),
+    if(!$("w-stop"))$("work").replaceChildren(el("h3",{id:"w-title"}),el("progress",{id:"w-bar",ariaLabel:"Progress"}),el("p",{id:"w-now",className:"dim path"}),el("div",{id:"w-kinds",role:"group",ariaLabel:"Types of file to read now"}),
       el("div",{className:"row"},el("button",{type:"button",id:"w-stop",textContent:"Stop",hint:"Stop after the current file. What was read is kept",onclick:guard(async()=>{await api("/api/start/stop",{});say("Stopping after the current file")})})));
-    const scanning=j.phase==="scan",bar=$("w-bar");
-    $("w-title").textContent=scanning?`Looking through the folder: ${count(j.done,"file")}`:j.total?`Reading files: ${j.done} of ${j.total}`:"Reading files";
-    if(scanning||!j.total)bar.removeAttribute("value");else{bar.max=j.total;bar.value=j.done}
+    const scanning=j.phase==="scan",bar=$("w-bar"),now=j.phase==="analyze"&&j.types.find(t=>t.type===j.type);
+    $("w-title").textContent=scanning?`Looking through the folder: ${count(j.done,"file")}`:now?`Reading ${now.type==="folder"?"whole folders":typeName(now.type)+" files"}: ${now.done} of ${now.total}`:"Finishing";
+    if(!now)bar.removeAttribute("value");else{bar.max=now.total;bar.value=now.done}
+    drawQueue(j);
     $("w-now").textContent=j.name||j.folder;
     return;
   }
@@ -934,15 +970,35 @@ async function drawWork(j){
   if(wish.job!==j||pane!=="start"||!$("work"))return;
   j.tasks.forEach((t,i)=>{lists[t]=found[i];ticks[t]??=new Map();shownRows[t]??=ROWS});
   if(!j.tasks.includes(wish.view))wish.view=j.tasks[0];
-  if(!$("r-notes"))$("work").replaceChildren(el("h3",{textContent:"3. Check the proposals"}),el("div",{id:"r-notes"}),el("div",{id:"r-tabs",className:"row",role:"group",ariaLabel:"Proposals by task"}),el("div",{id:"r-list"}));
+  if(!$("r-notes"))$("work").replaceChildren(el("h3",{textContent:"4. Check the proposals"}),el("div",{id:"r-notes"}),el("div",{id:"r-tabs",className:"row",role:"group",ariaLabel:"Proposals by task"}),el("div",{id:"r-list"}));
   drawNotes(j);drawTabs(j);drawList();
+}
+/** What is being read, what comes next and what waits for later. Only the texts change, so that a box keeps the focus. */
+function drawQueue(j){
+  const box=$("w-kinds"),types=j.phase==="scan"?[]:j.types.filter(t=>t.total);
+  if(box.childElementCount!==types.length){box.rows=types.map(({type})=>{
+    const tick=el("input",{type:"checkbox",onchange:async()=>{
+      const on=tick.checked;tick.busy=(tick.busy||0)+1;
+      on?wish.later.delete(type):wish.later.add(type);drawTypes();
+      await later(()=>request("/api/start/type",{type,on}));tick.busy--;
+    }}),state=el("span",{className:"dim"});
+    return {type,tick,state,node:el("label",{className:"tick"},tick,el("span",{textContent:typeName(type)}),state)}});box.replaceChildren(...box.rows.map(r=>r.node))}
+  for(const {type,tick,state} of box.rows||[]){
+    const t=j.types.find(t=>t.type===type),left=t.total-t.done;
+    tick.disabled=!left;if(!tick.busy)tick.checked=t.on;
+    const time=t.pace&&left?`, ${about(left*t.pace)}${t.done?" left":""}`:"",some=t.done?`${t.done} of ${t.total} read`:`${t.total} found`;
+    state.textContent=!left?`${t.total} read`:!t.on?`${some}, for later${t.pace?` (${about(left*t.pace)})`:""}`:type===j.type?`${t.done} of ${t.total} read${time}`:`${some}, next${time}`;
+  }
 }
 function drawNotes(j){
   const f=j.found,note=(text,label,again)=>el("p",{className:"dim"},text+" ",label?el("button",{type:"button",textContent:label,hint:"Read the files of this folder again. What you corrected is kept",onclick:()=>begin(again)}):null);
+  const on=j.types.filter(t=>t.on).map(t=>t.type),waits=j.error?[]:j.types.filter(t=>f.unread[t.type]&&!(j.stopped&&t.on));
   $("r-notes").replaceChildren(...[el("p",{className:"path",textContent:j.folder}),
     wish.tips?el("p",{className:"dim"},"Sorta noticed how you name or place files. ",el("button",{type:"button",textContent:"See the suggested rules",onclick:guard(openWorkflows)})):null,
     j.error?el("p",{className:"bad",textContent:j.error}):null,
-    j.stopped?note("You stopped the reading.","Continue",false):null,
+    j.stopped?el("p",{className:"dim"},"You stopped the reading. ",el("button",{type:"button",textContent:"Continue",hint:"Read the rest of the types you had chosen",onclick:()=>begin(false,on)})):null,
+    waits.length?el("div",{id:"r-later",className:"row",role:"group",ariaLabel:"File types not read yet"},el("span",{className:"dim",textContent:"Not read yet. Choose a type to read it now:"}),...waits.map(t=>el("button",{type:"button",hint:"The AI reads only this type",
+      textContent:`${typeName(t.type)} (${f.unread[t.type]}${t.pace?", "+about(f.unread[t.type]*t.pace):""})`,onclick:()=>{wish.later.delete(t.type);drawTypes();begin(false,[t.type])}}))):null,
     !f.total&&!j.error&&!j.stopped?note("No photos, videos or documents that Sorta can read were found in this folder."):null,
     f.failed?note(`${count(f.failed,"file")} could not be read. See Failed on the left.`):null,
     f.outdated&&j.tasks.includes("sort")?note(`The groups have changed since ${count(f.outdated,"file")} ${f.outdated===1?"was":"were"} read.`,"Sort again",false):null,
@@ -1023,8 +1079,8 @@ async function followReading(){
       const s=await api("/api/start");
       if(s.job.running){seen=true;await drawWork(s.job);continue}
       if(!seen&&!$("w-stop"))return;
-      say(s.job.error||(s.job.stopped?"Stopped. What was read is kept":"Sorta has read the folder"),!!s.job.error);
-      if(pane==="start"){await Promise.all([drawWork(s.job),overview()]);if(!filling())$("work").scrollIntoView({block:"start"})}else if(!edited())await refresh();
+      say(s.job.error||(s.job.stopped?"Stopped. What was read is kept":Object.keys(s.job.found.unread).length?"Sorta has read the types you chose":"Sorta has read the folder"),!!s.job.error);
+      if(pane==="start"){await Promise.all([drawWork(s.job),overview(),loadTypes()]);if(!filling())$("work").scrollIntoView({block:"start"})}else if(!edited())await refresh();
       return;
     }
   }finally{following=false}

@@ -13,6 +13,8 @@ KINDS = {
     "document": "pdf doc docx rtf odt txt md csv xlsx pptx html htm",
 }
 EXT_KIND = {ext: kind for kind, exts in KINDS.items() for ext in exts.split()}
+# File types, by extension, in the order in which the AI reads them: quick ones first. Folders kept as one item are a type of their own.
+TYPES = (*(ext for kind in ("document", "photo", "video") for ext in KINDS[kind].split()), "folder")
 SKIP_DIRS = {"node_modules", "__pycache__", "venv"}
 PACKAGE_EXTS = {".app", ".photoslibrary", ".bundle", ".framework", ".xcodeproj", ".fcpbundle",
                 ".imovielibrary", ".aplibrary", ".musiclibrary", ".tvlibrary"}
@@ -66,6 +68,15 @@ def is_folder_unit(folder: Path) -> str:
     if has_supported and has_companion:
         return "bundle"
     return ""
+
+
+def type_of(f) -> str:
+    """The type of a catalogued item, as in `TYPES`."""
+    return "folder" if f["kind"] == "folder" else f["ext"]
+
+
+def kind_of(type_: str) -> str:
+    return EXT_KIND.get(type_, "folder")
 
 
 def walk(root: Path, exclude: Path, auto_folders: bool = True, as_folders: bool = False):
@@ -207,6 +218,15 @@ def _register_folder(db, folder: Path) -> str:
     if known:
         _replaced(db, folder, known["file_id"], file_id)
     return result
+
+
+def state_of(path: Path) -> tuple[int, float] | None:
+    """Size and date of a file, or None if it cannot be read now: no regular file, gone, or only in iCloud."""
+    try:
+        st = path.lstat()
+    except OSError:
+        return None
+    return (st.st_size, st.st_mtime) if stat.S_ISREG(st.st_mode) and not getattr(st, "st_flags", 0) & SF_DATALESS else None
 
 
 def _register(db, path: Path) -> str:

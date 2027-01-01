@@ -67,6 +67,146 @@ class Base(unittest.TestCase):
         return self.db.execute("SELECT * FROM files").fetchone()
 
 
+class ReadByTypeTest(Base):
+    """The AI reads one file type (extension) after the other, and a type can wait for a better time."""
+
+    def setUp(self):
+        super().setUp()
+        self.read, self.at, self.failing = [], {}, set()
+
+        def ask(system, prompt, images, schema):
+            name = prompt.split("File name: ")[1].splitlines()[0]
+            self.read.append(name)
+            self.at.get(name, lambda: None)()  # what the user does while this file is read
+            return dict(ANSWER)
+
+        def extract(path, kind, prefix, helper):
+            if path.name in self.failing:
+                raise OSError("Unreadable")
+            return Extracted(text=INVOICE)
+        for target, name, value in ((llm, "check", lambda: None), (llm, "ask", ask), (faces, "ready", lambda: False)):
+            self.enterContext(mock.patch.object(target, name, value))
+        self.enterContext(mock.patch("sorta.analyze.extract", extract))
+        self.job = folder_job.FolderJob(self.lib)
+        for name in ("a.mp4", "b.jpg", "c.txt", "d.jpg", "e.txt"):  # scanned in this order
+            self.put(name, name)
+
+    def run_job(self, **options):
+        self.read.clear()
+        self.job.start(self.src, ["search"], **options)
+        self.wait()
+        return list(self.read)
+
+    def wait(self):
+        end = time.monotonic() + 10
+        while self.job.running:
+            self.assertLess(time.monotonic(), end, "The reading did not end")
+            time.sleep(0.01)
+        self.assertEqual(self.job.snapshot(self.db)["error"], "")
+
+    def unread(self):
+        return self.job.snapshot(self.db)["found"]["unread"]
+
+    def types(self):
+        return {t["type"]: (t["on"], t["done"], t["total"]) for t in self.job.snapshot(self.db)["types"] if t["total"]}
+
+    def test_types_are_read_one_after_the_other(self):
+        self.assertEqual(self.run_job(), ["c.txt", "e.txt", "b.jpg", "d.jpg", "a.mp4"])
+        self.assertEqual(self.types(), {"txt": (True, 2, 2), "jpg": (True, 2, 2), "mp4": (True, 1, 1)})
+        self.assertEqual(self.unread(), {})
+
+    def test_types_of_one_kind_are_apart(self):
+        self.put("f.jpeg", "f")
+        self.put("g.md", "g")
+        self.assertEqual(self.run_job(types=["jpeg", "md"]), ["g.md", "f.jpeg"])
+        self.assertEqual(self.unread(), {"txt": 2, "jpg": 2, "mp4": 1})
+
+    def test_the_types_of_a_folder_are_listed_without_ai(self):
+        self.put("unsupported.xyz", "x")
+        self.put(".hidden.txt", "x")
+        self.put("project/package.json", "{}")
+        self.put("project/inside.txt", "x")
+        self.put("sub/f.PDF", "x")
+
+        def listed():
+            return {t["type"]: (t["kind"], t["total"], t["unread"]) for t in folder_job.types_in(self.db, self.lib, self.src)}
+        with mock.patch.object(llm, "check", side_effect=AssertionError), mock.patch.object(scan, "sha256", side_effect=AssertionError):
+            self.assertEqual(listed(), {"pdf": ("document", 1, 1), "txt": ("document", 2, 2), "jpg": ("photo", 2, 2),
+                                        "mp4": ("video", 1, 1), "folder": ("folder", 1, 1)})
+        self.assertEqual(self.db.execute("SELECT count(*) FROM files").fetchone()[0], 0)  # looking changes nothing
+        self.run_job(types=["txt"])
+        self.put("c.txt", "changed since")
+        self.assertEqual((listed()["txt"], listed()["jpg"]), (("document", 2, 1), ("photo", 2, 2)))
+
+    def test_a_type_left_out_waits_and_is_read_later(self):
+        self.assertEqual(self.run_job(types=["txt"]), ["c.txt", "e.txt"])
+        self.assertEqual(self.unread(), {"jpg": 2, "mp4": 1})
+        self.assertEqual(self.run_job(types=["jpg"]), ["b.jpg", "d.jpg"])
+        self.assertEqual(self.unread(), {"mp4": 1})
+
+    def test_a_type_can_be_put_off_and_taken_back_while_reading(self):
+        self.at = {"c.txt": lambda: (self.job.set_type("txt", False), self.job.set_type("mp4", False)),
+                   "d.jpg": lambda: self.job.set_type("txt", True)}
+        self.assertEqual(self.run_job(), ["c.txt", "b.jpg", "d.jpg", "e.txt"])  # the file being read is finished first
+        self.assertEqual(self.unread(), {"mp4": 1})
+        self.assertEqual(self.types()["mp4"], (False, 0, 1))
+
+    def test_a_file_that_failed_is_not_tried_again_when_its_type_goes_on(self):
+        self.failing = {"c.txt"}
+        self.at = {"e.txt": lambda: self.job.set_type("txt", False), "b.jpg": lambda: self.job.set_type("txt", True)}
+        self.assertEqual(self.run_job(), ["e.txt", "b.jpg", "d.jpg", "a.mp4"])
+        self.assertEqual(self.job.snapshot(self.db)["found"]["failed"], 1)
+
+    def test_reading_again_keeps_what_is_known_of_a_type_that_waits(self):
+        self.run_job()
+        self.assertEqual(self.run_job(again=True, types=["txt"]), ["c.txt", "e.txt"])
+        self.assertEqual(self.unread(), {})
+
+    def test_an_item_that_leaves_the_catalogue_does_not_stop_the_others(self):
+        def drop():
+            with contextlib.closing(store.connect(self.lib / ".sorta")) as db:
+                for name in ("e.txt", "d.jpg"):
+                    store.delete_file(db, db.execute("SELECT id FROM files WHERE name=?", (name,)).fetchone()["id"])
+                db.commit()
+        self.at = {"c.txt": drop}
+        self.assertEqual(self.run_job(), ["c.txt", "b.jpg", "a.mp4"])
+
+    def test_stop_ends_all_types(self):
+        self.at = {"c.txt": self.job.stop}
+        self.assertEqual(self.run_job(), ["c.txt"])
+        self.assertTrue(self.job.snapshot(self.db)["stopped"])
+        self.assertEqual(self.unread(), {"txt": 1, "jpg": 2, "mp4": 1})
+
+    def test_mistakes_are_explained(self):
+        for types in ([], ["mp3"]):
+            with self.assertRaisesRegex(ValueError, "at least one type"):
+                self.job.start(self.src, ["search"], types=types)
+        with self.assertRaisesRegex(ValueError, "already ended"):
+            self.job.set_type("jpg", False)
+
+    def test_the_time_per_file_is_remembered_for_the_next_plan(self):
+        for n in range(6):
+            self.put(f"more {n}.txt", f"more {n}")
+        clock = iter(range(0, 10_000, 2))
+        with mock.patch.object(folder_job, "monotonic", lambda: next(clock)):
+            self.run_job(types=["txt"])
+        pace = {t["type"]: t["pace"] for t in folder_job.FolderJob(self.lib).snapshot(self.db)["types"]}
+        self.assertEqual((pace["txt"], pace["pdf"], pace["jpg"]), (2, 2, 0))  # as for other documents, and 0 for not known yet
+
+    def test_types_in_the_terminal(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.main(["--library", str(self.lib), "import", str(self.src), "--types", "photo"]), 0)
+            self.assertEqual(self.read, ["b.jpg", "d.jpg"])
+            self.assertIn("Waiting: 1 mp4, 2 txt", out.getvalue())
+            self.read.clear()
+            cli.main(["--library", str(self.lib), "analyze", "--redo", "--types", ".TXT,pdf"])
+            self.assertEqual(self.read, ["c.txt", "e.txt"])
+            self.assertEqual(self.db.execute("SELECT count(*) FROM files WHERE kind='photo' AND status='analyzed'").fetchone()[0], 2)
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            cli.main(["--library", str(self.lib), "analyze", "--types", "mp3"])
+        self.assertIn("mp3 is not a type that Sorta reads", err.getvalue())
+
+
 class ScanTest(Base):
     def test_duplicates_changes_and_skips(self):
         a = self.put("a.txt")

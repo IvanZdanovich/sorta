@@ -36,6 +36,7 @@ select[data-open]{border-color:var(--accent)}
 .own{margin-top:10px;font-size:13px}.own .row{margin-top:4px;align-items:center;justify-content:space-between;flex-wrap:nowrap}.own .row>span{min-width:0;overflow-wrap:anywhere}
 .tick{display:flex;gap:8px;align-items:center;font-size:13px;color:var(--text)}.tick>*{width:auto;margin:0;font-size:13px}
 input[type=radio],input[type=checkbox]{width:auto;padding:0;accent-color:var(--accent)}
+.kinds{display:flex;flex-wrap:wrap;gap:6px 18px}.kinds{margin:0 0 8px;align-items:center}.kinds .tick{width:auto;margin:0}#s-kinds p{margin:0 0 8px}#s-types>p{margin:0}#w-kinds{display:grid;gap:8px;margin:0 0 12px;justify-content:start}
 #work progress{width:100%;accent-color:var(--accent)}
 .renames{margin:8px 0;border:1px solid var(--line);border-radius:6px;background:var(--panel)}
 .proposal{display:flex;gap:10px;align-items:flex-start;padding:10px}.proposal+.proposal{border-top:1px solid var(--line)}.proposal>input{margin:4px 0 0}

@@ -9,7 +9,7 @@ Needs Python 3.11+ and [llama.cpp](https://github.com/ggml-org/llama.cpp). On ma
 
 ```sh
 brew install llama.cpp                # on Linux, see the llama.cpp page
-git clone --branch v0.4.1 https://github.com/IvanZdanovich/sorta.git && cd sorta
+git clone --branch v0.5.0 https://github.com/IvanZdanovich/sorta.git && cd sorta
 uv tool install .
 sorta ai --download                   # the model, Gemma 4 E4B, 5.2 GB
 sorta doctor
@@ -40,6 +40,11 @@ Run `sorta review`. Under **Start**, choose a folder with photos and documents a
 Each task has **Settings**: how names are built, what the folders stand for (group, year, month, type, person or place), your own
 groups, and which bad files to look for. They are remembered for the next run.
 
+**One file type at a time.** When you choose a folder, Start lists its file types, such as PDF, JPG or MP4, with the number of files. This
+needs no AI. Untick what should wait for a better time. The AI then reads one type after the other: documents, photos, videos, and last
+the folders kept as one item. Once Sorta has timed a few files, it also shows about how long a type takes. You can put off a type while
+it is read, too: the current file is finished, and the next type goes on. What waits is listed at the end, and one click reads it.
+
 When the folder is read, each task has its own list of proposals. Click a file to see its picture, text and tags, change its
 name or group in the list, and untick what should stay as it is. Nothing is moved or renamed until you confirm, and
 **Undo** reverses it. The page opens at Start when no items are waiting for review.
@@ -64,6 +69,9 @@ sorta search "electricity year:2024 type:invoice"
 
 Without the browser: `sorta approve` (only high-confidence items, or `--all`), `sorta apply --dry-run`,
 `sorta apply`. An interrupted import continues where it stopped with `sorta analyze`.
+
+To read only some types now, add `--types pdf,jpg` to `organize`, `import` or `analyze`. `document`, `photo` and `video` stand for all types
+of a kind, and `folder` for folders kept as one item. The others wait until you run `sorta analyze`.
 
 - `apply` **copies** by default. On APFS the copies take no extra space. `apply --move` moves the originals.
 - `sorta undo` reverses the latest step, a decision or a change to files, and says what it did. Repeat it to go
