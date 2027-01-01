@@ -26,7 +26,8 @@ PAGE = UI_DIR / "index.html"
 CSS = UI_DIR / "app.css"
 JS = UI_DIR / "app.js"
 CHEVRON = UI_DIR / "chevron.svg"
-CSP = ("default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; "
+FONTS = {f"/fonts/{name}": UI_DIR / "fonts" / name for name in ("instrument-sans-latin.woff2", "instrument-sans-latin-ext.woff2")}
+CSP = ("default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; font-src 'self'; "
        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 MAX_BODY = 1_048_576
 HUNG_UP = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)  # the browser closed the connection
@@ -115,6 +116,27 @@ def to_json(db, f, detail=False):
         if f["kind"] == "folder":
             out["entries"] = [{"path": rel, "size": size} for rel, size, _ in store.get_folder_entries(db, f["id"])]
     return out
+
+
+def details(db, library: Path, f) -> dict:
+    out = to_json(db, f, detail=True)
+    if out["target"] and f["status"] in ("analyzed", "approved", "skipped"):
+        out["place"] = organize.neighbours(library, Path(out["target"]))
+    return out
+
+
+def with_paths(db, library: Path, rows) -> list[dict]:
+    """Items for the list, each with the place it was found in and the one it goes to or already has."""
+    known, own, found = groups.Groups(db), rules.Rules(db), []
+    for f in rows:
+        first = db.execute("SELECT path FROM paths WHERE file_id=? ORDER BY path", (f["id"],)).fetchone()
+        placed = f["library_path"]
+        if placed:
+            goes = str(Path(placed).relative_to(library)) if Path(placed).is_relative_to(library) else placed
+        else:
+            goes = str(organize.target_for(db, f, known, own)) if f["date"] and f["status"] in ("analyzed", "approved", "skipped") else ""
+        found.append(to_json(db, f) | dict(was=str(Path(Path(first["path"]).parent.name, f["name"])) if first else f["name"], goes=goes))
+    return found
 
 
 def clean_changes(f, body, names) -> dict:
@@ -391,6 +413,8 @@ def make_server(library: Path, port=0):
                 return self.reply(JS.read_bytes(), ctype="text/javascript; charset=utf-8")
             if path == "/chevron.svg":
                 return self.reply(CHEVRON.read_bytes(), ctype="image/svg+xml")
+            if path in FONTS:
+                return self.reply(FONTS[path].read_bytes(), ctype="font/woff2")
             if path in ("/api/overview", "/api/files", "/api/start", "/api/proposals"):
                 look(db)
             if path == "/api/start":
@@ -408,7 +432,7 @@ def make_server(library: Path, port=0):
                 if not 1 <= limit <= MAX_PAGE_SIZE:
                     raise BadRequest(f"The limit must be between 1 and {MAX_PAGE_SIZE}")
                 rows, total = search.search(db, args.get("q", ""), limit, offset, args.get("order", "relevance"))
-                return self.reply({"total": total, "files": [to_json(db, f) for f in rows],
+                return self.reply({"total": total, "files": with_paths(db, library, rows),
                                    "confident": len(organize.confident(db, search.ids(db, args.get("q", ""))))})
             if path == "/api/facets":
                 return self.reply(search.facets(db, 200, args.get("q", "")))
@@ -450,7 +474,7 @@ def make_server(library: Path, port=0):
                 return self.reply(crop.read_bytes(), ctype="image/jpeg")
             f = self.file(db, path)
             if f:
-                return self.reply(to_json(db, f, detail=True))
+                return self.reply(details(db, library, f))
             f = self.file(db, path, "/preview")
             image = state / "previews" / f"{f['id']}.jpg" if f else None
             if image and image.is_file():
@@ -650,7 +674,7 @@ def make_server(library: Path, port=0):
                     errors = organize.regroup(db, library, {f["id"]: wanted}, step)["errors"]
                     if errors:
                         raise BadRequest(errors[0][1])
-                return self.reply(to_json(db, store.get(db, f["id"]), detail=True))
+                return self.reply(details(db, library, store.get(db, f["id"])))
             self.reply({"error": "Not found"}, 404)
 
     server = PageServer(("127.0.0.1", port), Handler)

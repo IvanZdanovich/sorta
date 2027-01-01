@@ -1,4 +1,5 @@
 """File approved items into the library. Never overwrites, never erases, can be undone."""
+import bisect
 import csv
 import json
 import os
@@ -199,6 +200,26 @@ def location(db, f) -> str:
     op = db.execute("SELECT dst FROM ops WHERE file_id=? AND action=? AND undone=0 ORDER BY id",
                     (f["id"], "trash" if f["status"] == "trashed" else "issue")).fetchone()
     return op["dst"] if op else ""
+
+
+def neighbours(library: Path, target: Path) -> dict:
+    """What lies around a destination in the library now: the folders next to its folder, and the files before and after it."""
+    folder = library / target.parent
+
+    def names_in(place: Path, want_folders: bool) -> list[str]:
+        try:
+            with os.scandir(place) as found:
+                return sorted((e.name for e in found if not e.name.startswith(".") and (e.is_dir() == want_folders)), key=str.casefold)
+        except OSError:  # not made yet, or not readable
+            return []
+    around: list[dict] = []
+    if folder != library:
+        beside = sorted({*names_in(folder.parent, True), folder.name} - {VERIFY}, key=str.casefold)
+        at = beside.index(folder.name) if folder.name in beside else 0
+        around = [dict(name=n, files=len(names_in(folder.parent / n, False)), here=n == folder.name) for n in beside[max(0, at - 2):at + 3]]
+    files = [n for n in names_in(folder, False) if n != target.name]
+    place = bisect.bisect([n.casefold() for n in files], target.name.casefold())
+    return dict(folders=around, before=files[place - 1] if place else "", after=files[place] if place < len(files) else "")
 
 
 def _journal(db, batch, file_id, action, src, note=""):

@@ -86,6 +86,10 @@ The review page has one list for each step, and the actions of a list stand abov
 2. **Approved**: copy or move the listed items into the library.
 3. **In library**: what is done. **Undo** at the top names the change it reverses, such as "Undo copying 3 items".
 
+**One at a time** shows an item large, with the others in a strip below it. Beside it stand the old name, the new one and its place among the
+files of your library, with **Approve** (A) and **Skip** (S). J and K go to the next and the previous item. **List** shows old and new names
+below each other, and approves a row with one click. A narrow window always shows the list.
+
 The **Filter** list narrows the open list by type, year, organization, person, place, topic or event. Each filter in use shows as a
 chip; two of the same kind show items with either. A search covers the open list, and so do the actions: with a search, only the items you see are approved, copied or moved. **Problems**
 is the exception: it shows all problem items and extra copies before you confirm. The address keeps the list, search

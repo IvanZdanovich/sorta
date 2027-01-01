@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Review one item at a time**: the picture or text is large in the middle, the others wait in a strip below, and Approve and Skip stand
+  beside it. The first item opens by itself.
+- **See what approving leads to**: the details show the old name and the new one, and the place among the folders and files of your library.
+- **List**: the second view shows old and new names below each other, with a button to approve each row. It replaces the grid of cards, and
+  narrow windows always use it.
+- **Start and the lists now stand above Set up** in the sidebar, with icons. The page has its own typeface, which is part of Sorta.
 - **Documents show their first lines on their card**, so that you can tell them apart without opening them. Before, each showed only its type.
 - **A calmer review page**: green marks only the main action and what is selected, the Trash and other rare actions stand back, fields have a
   clearer outline, and spaces, type sizes and corners follow one scale in light and dark.
