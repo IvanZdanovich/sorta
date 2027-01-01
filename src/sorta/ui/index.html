@@ -22,6 +22,10 @@
   <div id="view">
     <div class="head">
       <h2 id="view-title"></h2>
+      <div id="views" role="group" aria-label="View">
+        <button id="view-one" type="button" aria-pressed="true" data-hint="One item large, with the others in a strip below">One at a time</button>
+        <button id="view-list" type="button" aria-pressed="false" data-hint="Old and new names below each other, to go through many items">List</button>
+      </div>
       <div id="actions">
         <button id="confident" type="button"></button>
         <select id="apply-mode" aria-label="Copy or move" data-hint="Copy leaves the originals where they are. Move takes them out of their current folder">
@@ -36,6 +40,7 @@
     <div id="selection" role="group" aria-label="Actions for the selected items" hidden></div>
     <p id="next" hidden><span></span> <button type="button" data-hint="Open the approved items, to copy or move them into the library">Go to Approved</button></p>
   </div>
+  <div id="stage" hidden></div>
   <div id="bar" class="dim">
     <label class="tick"><input id="pick-all" type="checkbox"><span id="total"></span></label>
     <select id="filter" aria-label="Filter" data-hint="Show only items of a type, year, person, place and so on. Choose several to narrow the list; two of the same kind show items with either"></select>
@@ -47,9 +52,11 @@
     </select>
   </div>
   <div id="chips" role="group" aria-label="Active filters" hidden></div>
-  <div id="grid"></div>
+  <div id="strip">
+    <div id="grid"></div>
+    <p><button id="more" type="button" hidden>Show more</button></p>
+  </div>
   <section id="people" class="pane" hidden></section>
-  <p><button id="more" type="button" hidden>Show more</button></p>
 </main>
 <aside id="detail" aria-label="Item details"></aside>
 <section id="side" role="region" aria-labelledby="side-title" hidden>

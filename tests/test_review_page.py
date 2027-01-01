@@ -530,6 +530,79 @@ class CardTest(PageTest):
         self.assertEqual((empty.locator(".sheet").count(), empty.locator(".thumb").text_content()), (0, "TXT"))
 
 
+class ViewTest(PageTest):
+    def test_one_at_a_time_opens_the_first_item_large_and_goes_on(self):
+        self.add(3)
+        page = self.open()
+        self.expect_title("Invoice 000")
+        self.expect_text("#stage .sheet", "Invoice number 000 ACME GmbH")
+        self.assertEqual(page.locator("#detail #picture").count(), 0)
+        self.button("Approve").click()
+        self.expect_title("Invoice 001")
+        self.expect_text("#stage .sheet", "Invoice number 001")
+
+    def test_the_list_shows_old_and_new_names_and_approves_a_row(self):
+        from playwright.sync_api import expect
+        self.add(3)
+        page = self.open()
+        self.expect_title("Invoice 000")
+        self.button("List").click()
+        row = page.locator(".cell", has_text="Invoice 001")
+        expect(row.locator(".info .dim").first).to_have_text("in/Invoice 001.txt")
+        expect(row.locator(".goes")).to_have_text("Finance - Invoices/2024_12_Invoice_001_invoice.txt")
+        self.button("Back").click()
+        self.assertFalse(page.locator("#detail").is_visible())
+        self.button("Approve Invoice 001").click()
+        expect(page.locator("#grid strong")).to_have_text(["Invoice 000", "Invoice 002"])
+        self.assertEqual(self.count("approved"), 1)
+        page.reload()
+        expect(page.locator("#view-list")).to_have_attribute("aria-pressed", "true")
+        page.locator("#nav button", has_text="Approved").click()
+        expect(page.locator("#grid strong")).to_have_text(["Invoice 001"])
+        self.assertEqual(page.locator(".ok").count(), 0)
+
+    def test_typed_text_survives_another_view_a_narrow_window_and_a_second_click(self):
+        self.add(2)
+        page = self.open()
+        self.expect_title("Invoice 000")
+        page.locator("#f-title").fill("My own title")
+        self.button("List").click()
+        self.expect_title("My own title")
+        self.assertEqual((page.locator("#detail #picture").count(), page.locator("#stage #picture").count()), (1, 0))
+        page.set_viewport_size(NARROW)
+        page.set_viewport_size(WIDE)
+        self.button("One at a time").click()
+        self.assertEqual((page.locator("#detail #picture").count(), page.locator("#stage #picture").count()), (0, 1))
+        self.expect_title("My own title")
+        page.locator("#f-title").fill("Invoice 000")
+        page.reload()
+        page.once("dialog", lambda d: d.accept())
+        self.expect_title("Invoice 000")
+        page.route(re.compile(r"/api/files/\d+$"), lambda route: (time.sleep(0.3), route.continue_()))
+        page.locator(".card.on").click()
+        page.locator("#f-title").fill("Typed meanwhile")
+        page.wait_for_timeout(600)
+        self.expect_title("Typed meanwhile")
+
+    def test_the_details_show_the_place_in_the_library(self):
+        folder = self.lib / "Finance - Invoices"
+        folder.mkdir(parents=True)
+        (self.lib / "Art").mkdir()
+        for name in ("2024_01_A.txt", "2025_01_B.txt"):
+            (folder / name).write_text("x")
+        self.add(1)
+        page = self.open()
+        self.expect_title("Invoice 000")
+        lines = [" ".join(t.split()) for t in page.locator("#f-place li").all_text_contents()]
+        self.assertEqual(lines, ["Art0", "Finance - Invoices2", "2024_01_A.txt", "2024_12_Invoice_000_invoice.txt", "2025_01_B.txt"])
+
+    def test_the_font_comes_from_sorta_itself(self):
+        self.add(1)
+        page = self.open()
+        self.expect_title("Invoice 000")
+        self.assertTrue(page.evaluate("document.fonts.ready.then(()=>[...document.fonts].some(f=>f.status==='loaded'))"))
+
+
 class CombinedFilterTest(PageTest):
     def test_filters_are_chosen_from_one_list_and_shown_as_chips(self):
         from playwright.sync_api import expect
@@ -561,12 +634,12 @@ class CombinedFilterTest(PageTest):
         self.expect_text("#grid", "Nothing is approved")
         self.assertTrue(page.locator("#filter").is_disabled() or not page.locator("#filter").is_visible())
 
-    def test_set_up_stands_above_start(self):
+    def test_the_work_stands_above_set_up(self):
         self.add(1)
         page = self.open()
         names = page.evaluate("[...document.querySelectorAll('#queues > *')].map(n=>(n.firstElementChild||n).textContent)")
-        self.assertEqual(names, ["Set up", "Groups", "File names", "Workflows", "People (faces)",
-                                 "Work", "Start", "To review", "Approved", "In library", "Problems", "All items"])
+        self.assertEqual(names, ["Start", "To review", "Approved", "In library", "Problems", "All items",
+                                 "Set up", "Groups", "File names", "Workflows", "People (faces)"])
 
 
 class FeedbackTest(PageTest):
@@ -1631,7 +1704,7 @@ class SelectionTest(PageTest):
         kept = (self.src / "Invoice 001.txt").rename(self.root / "elsewhere.txt")
         page.evaluate("window.dispatchEvent(new Event('focus'))")
         expect(page.locator("#grid strong")).to_have_text(["Invoice 000", "Invoice 002"])
-        self.expect_text("#detail", "Select an item to see its details")
+        self.expect_title("Invoice 000")  # the next one opens
         expect(page.locator("#nav button", has_text="All items")).to_have_text("All items2")
         self.list("Not found")
         self.select("Invoice 001")
