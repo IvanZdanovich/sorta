@@ -29,11 +29,12 @@ Done when the key journey was heard with NVDA or VoiceOver, or the change touche
 NATIVE_BUTTON_DIALOG_FIELDSET_LABEL_OVER_ARIA — Use `<button>`, `<dialog>`, `<fieldset>` with `<legend>`, and `<label for>`.
 Wrong: use `<div role="button">`. Keyboard support is yours to write.
 Check: no new `role` duplicates a native element that could have been used.
-Why: on the WebAIM Million 2026 crawl, pages using ARIA averaged 59.1 errors against 42 without; that is a correlation, not a cause. Every ARIA-built seed needed its own detector, while native twins passed everything.
+Why: every ARIA-built seed needed its own detector, while native twins passed everything.
 
-VISIBLE_LABEL_NEVER_PLACEHOLDER_ALONE — axe-core passes a placeholder as the field's name, so CI stays green; missing labels are on 51% of home pages.
+VISIBLE_LABEL_NEVER_PLACEHOLDER_ALONE — axe-core passes a placeholder as the field's name, so CI stays green.
 Wrong: rely on the placeholder. The hint vanishes as the user types.
 Check: every field has a visible `<label>`.
+Why: of 75 popular home pages with a text field, 61 had one without a visible label.
 
 ERROR_ARIA_DESCRIBEDBY_ARIA_INVALID_AND_ALERT_SUMMARY — Set `aria-invalid="true"`, and announce the summary through an alert region present at load.
 Wrong: show red text alone. Screen-reader users never learn which field failed.
@@ -58,7 +59,7 @@ FOCUS_VISIBLE_TOKEN_AT_3_TO_1_CONTRAST — Style `:focus-visible` from the token
 Wrong: set `outline: none`. Keyboard users lose their place.
 Check: a keyboard walk shows focus on every control.
 
-TOKEN_PAIR_CONTRAST_IN_EVERY_THEME_AND_STATE — Include hover, focus, and non-text pairs; low contrast is on 83.9% of home pages.
+TOKEN_PAIR_CONTRAST_IN_EVERY_THEME_AND_STATE — Include hover, focus, and non-text pairs; axe found low contrast on 50 of 141 popular home pages.
 Wrong: check rendered pages only. States and themes go unmeasured.
 Check: a token-pair test covers each theme and state.
 Why: a hover-only failure and a dark-only failure passed every engine run at rest in the light scheme.

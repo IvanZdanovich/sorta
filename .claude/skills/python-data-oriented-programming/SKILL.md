@@ -35,10 +35,8 @@ Done when one full run passes every check.
 
 # References
 
-| Situation                                                                        | File                                                                 |
-| -------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| Working on tables, step-dependent loops, string keys, or data larger than memory | `references/polars-duckdb-numba-and-categorical-columns.md`          |
-| Writing layout, behaviour, or property tests for a core function                 | `references/numpy-dtype-memory-sharing-and-float-tolerance-tests.md` |
+Working on tables, step-dependent loops, string keys, or data larger than memory: `references/polars-duckdb-numba-and-categorical-columns.md`
+Writing layout, behaviour, or property tests for a core function: `references/numpy-dtype-memory-sharing-and-float-tolerance-tests.md`
 
 # Reasoning Principles
 

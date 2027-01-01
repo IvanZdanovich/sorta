@@ -22,7 +22,7 @@ DRAFT — Draft the content in the shape that `# Output Shape` describes.
 Done when the reader can finish the task from the page alone, with links only for background.
 
 CUT — Cut each sentence, example, and section the named reader does not need for the named task.
-Done when every remaining sentence passes that test. In a measured test, text with half the words was 58% more usable. Verifying before cutting spends review time on text that is then deleted.
+Done when every remaining sentence passes that test. Verifying before cutting spends review time on text that is then deleted.
 
 VERIFY — Verify every command, flag, path, name, and example against the current release by running it or finding it in the code.
 Done when each one ran as written or was found, and each failure was fixed. About one fifth of comments written by language models held a false statement, and no linter studied found a wrong command.
@@ -32,12 +32,10 @@ Done when every finding is fixed or judged a false alarm. Use `--exclude` for ge
 
 # References
 
-| Situation                                           | File                                                              |
-| --------------------------------------------------- | ----------------------------------------------------------------- |
-| Choosing linters, link checks, or gates for docs    | `references/markdownlint-link-check-and-docs-build-gates.md`      |
-| Writing or cutting an agent instruction file        | `references/agent-instruction-file-content-and-200-line-limit.md` |
-| Drafting or cutting text, or adding a code example  | `references/sentence-length-term-choice-and-runnable-examples.md` |
-| Writing inside code, or recording a design decision | `references/code-comments-docstrings-and-decision-records.md`     |
+Choosing linters, link checks, or gates for docs: `references/markdownlint-link-check-and-docs-build-gates.md`
+Writing or cutting an agent instruction file: `references/agent-instruction-file-content-and-200-line-limit.md`
+Drafting or cutting text, or adding a code example: `references/sentence-length-term-choice-and-runnable-examples.md`
+Writing inside code, or recording a design decision: `references/code-comments-docstrings-and-decision-records.md`
 
 # Reasoning Principles
 
@@ -62,7 +60,7 @@ Why: a check found 1,969 copied sentences and code blocks across 1,290 hand-writ
 DOCS_CHANGED_IN_SAME_CHANGE_AS_BEHAVIOUR — This includes code comments.
 Wrong: promise docs for later. They rarely come.
 Check: every behaviour change in the diff has its documentation change in the same diff.
-Why: 93% of people in GitHub's 2017 open-source survey had met outdated docs. A code change that leaves its comment wrong is 1.5 times more likely to be followed by a bug within a week.
+Why: in one study, a code change that leaves its comment wrong is 1.5 times more likely to be followed by a bug within a week.
 
 SEARCH_COMMAND_NOT_FILE_LIST_OR_TREE — Write a command such as `git ls-files "*_service.py"`; it reads the real files each time.
 Wrong: paste a file tree. It is wrong after the next rename, and no build fails to say so.

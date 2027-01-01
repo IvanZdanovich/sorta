@@ -26,11 +26,9 @@ Done when a reviewer can see every new package and every loosened check in the c
 
 # References
 
-| Situation                                                                      | File                                                                |
-| ------------------------------------------------------------------------------ | ------------------------------------------------------------------- |
-| Setting up secret scanning for a repo with history or test keys                | `references/gitleaks-history-baseline-and-fake-test-keys.md`        |
-| Writing the config files, or a package needs an exemption or an install script | `references/npm-pnpm-uv-release-age-and-install-script-settings.md` |
-| Writing CI scan steps, or ordering findings                                    | `references/ci-frozen-install-osv-scan-and-advisory-order.md`       |
+Setting up secret scanning for a repo with history or test keys: `references/gitleaks-history-baseline-and-fake-test-keys.md`
+Writing the config files, or a package needs an exemption or an install script: `references/npm-pnpm-uv-release-age-and-install-script-settings.md`
+Writing CI scan steps, or ordering findings: `references/ci-frozen-install-osv-scan-and-advisory-order.md`
 
 # Reasoning Principles
 

@@ -23,3 +23,7 @@ Check: every finding exits 1, and an exception is a comment that names the rule 
 SCRIPT_RULE_AS_DATA_WITH_BAD_AND_GOOD_EXAMPLE — Keep the script and its data under `references/`, and name the script in `# Validation`.
 Wrong: ship a rule without examples. A pattern that matches nothing looks like clean code.
 Check: the script flags each rule's `bad` example and passes its `good` one.
+
+COMMIT_BRANCH_AND_FILE_HABITS_IN_HOOKS_NOT_SKILL — They apply to every small change, and a hook does not depend on the model noticing.
+Wrong: write them as a skill. It starts on unrelated work.
+Check: no point is about commits, branches, file etiquette, or how to call a script.

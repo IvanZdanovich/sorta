@@ -32,9 +32,7 @@ Done when one full run passes every check.
 
 # References
 
-| Situation                                                                              | File                                                       |
-| -------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| It worked before, it depends on test order or timing, or it crosses several components | `references/git-bisect-test-order-and-boundary-logging.md` |
+It worked before, it depends on test order or timing, or it crosses several components: `references/git-bisect-test-order-and-boundary-logging.md`
 
 # Reasoning Principles
 

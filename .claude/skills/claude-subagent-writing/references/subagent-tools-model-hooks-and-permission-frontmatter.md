@@ -17,7 +17,7 @@ Wrong: set `bypassPermissions` in a shared agent. Every repo that installs it lo
 Check: `permissionMode` is absent, or the body says why the caller's mode does not work.
 
 KEY_TOOL_MODEL_NAMES_VERIFIED_AGAINST_RUNTIME_DOCS — A working agent in the repo is also a valid source.
-Wrong: copy `Read_File` from an article. The unknown name grants nothing, and no error is shown.
+Wrong: write `tools: Read, Write_File`. The agent starts with `Read` alone, and no error names the missing tool.
 Check: every frontmatter key, tool name, and model name appears in the runtime docs or in a working agent.
 
 MODEL_BY_ALIAS_HAIKU_SONNET_OPUS_INHERIT_NEVER_DATED_ID — Set `model` only when the role is clearly lighter or heavier than the caller's work.

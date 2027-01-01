@@ -35,13 +35,11 @@ Done when one full run passes every check.
 
 # References
 
-| Situation                                                               | File                                                                   |
-| ----------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| Adding a cache                                                          | `references/cache-size-limit-expiry-and-lru-cache-pitfalls.md`         |
-| The slow path loads or writes rows                                      | `references/bulk-copy-and-related-row-query-counts.md`                 |
-| Writing a benchmark, running a load test, or judging a published number | `references/benchmark-spread-environment-and-fixed-rate-load-tests.md` |
-| The fix uses asyncio, threads, processes, or a pool                     | `references/asyncio-threads-processes-and-pool-size.md`                |
-| Moving a loop to compiled code, or speeding up a command-line tool      | `references/compiled-loops-and-lazy-cli-imports.md`                    |
+Adding a cache: `references/cache-size-limit-expiry-and-lru-cache-pitfalls.md`
+The slow path loads or writes rows: `references/bulk-copy-and-related-row-query-counts.md`
+Writing a benchmark, running a load test, or judging a published number: `references/benchmark-spread-environment-and-fixed-rate-load-tests.md`
+The fix uses asyncio, threads, processes, or a pool: `references/asyncio-threads-processes-and-pool-size.md`
+Moving a loop to compiled code, or speeding up a command-line tool: `references/compiled-loops-and-lazy-cli-imports.md`
 
 # Reasoning Principles
 

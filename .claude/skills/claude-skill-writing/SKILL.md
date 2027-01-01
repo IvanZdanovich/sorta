@@ -13,10 +13,10 @@ When entries conflict or none applies, choose the reading that keeps fewer, shar
 FLOW: READ → SCREEN → [SPLIT] → COMPRESS → PLACE → NAME → VALIDATE ↺ COMPRESS
 
 READ — Read `.claude/rules/guidance-files.md` before you write the first point.
-Done when you know the point format, the section order, and the checks. The rule loads by itself only when the agent opens a matching file, and a new skill file does not exist yet.
+Done when you know the point format, the section order, and the checks. The rule loads by itself when you read, write, or edit a matching file. For a new file, that is after the first draft.
 
-SCREEN — Screen each piece of guidance before you write it, and check its claims with `references/skill-claim-checking-wording-strength-and-trials.md`.
-Done when each piece is kept, or sent elsewhere. Will the work happen again? If not, send it to `docs/`. Can a linter, a hook, or a script check it? If yes, read `references/moving-skill-points-into-check-scripts.md` and put it there. Would a capable agent get it wrong without help? If not, drop it. Can a file pattern name its files? If yes, write a rule. Stop if nothing is kept.
+SCREEN — Screen each piece of guidance, after you look for missing pieces with `references/skill-point-reason-tests-and-blind-spot-passes.md`.
+Done when each piece, old points included, was tested by its own reason, then kept, changed, or sent elsewhere. Will the work happen again? If not, send it to `docs/`. Can a linter, a hook, or a script check it? If yes, read `references/moving-skill-points-into-check-scripts.md` and put it there. Would a capable agent get it wrong without help? If not, drop it. Can a file pattern name its files? If yes, write a rule. Stop if nothing is kept.
 
 SPLIT — Split a staged workflow into one rule per stage, each holding only that stage's detail.
 Done when the skill holds only what no file pattern can name: the approach, the order, and the goal.
@@ -35,11 +35,10 @@ Done when one full run passes every check. Return to COMPRESS when a fix changes
 
 # References
 
-| Situation                                                            | File                                                             |
-| -------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| Checking a claim, choosing how firmly to word it, or running a trial | `references/skill-claim-checking-wording-strength-and-trials.md` |
-| Moving a point into a script, or writing the script's output         | `references/moving-skill-points-into-check-scripts.md`           |
-| Choosing or changing a name or a description                         | `references/skill-name-and-use-when-description.md`              |
+Testing a point, or finding missing ones: `references/skill-point-reason-tests-and-blind-spot-passes.md`
+Checking or wording a claim, or running a trial: `references/skill-claim-checking-wording-strength-and-trials.md`
+Moving a point into a script or hook: `references/moving-skill-points-into-check-scripts.md`
+Choosing a name, a description, or frontmatter: `references/skill-name-and-use-when-description.md`
 
 # Reasoning Principles
 
@@ -55,23 +54,19 @@ FILE_SPECIFIC_GUIDANCE_IN_PATH_RULE_NOT_SKILL — A rule loads only when the age
 Wrong: put advice for one kind of file in a skill. Sessions that never touch those files still load it.
 Check: each point in the skill is needed before a file is opened, or for files no pattern can name.
 
-COMMIT_BRANCH_AND_FILE_HABITS_IN_HOOKS_NOT_SKILL — They apply to every small change, and a hook does not depend on the model noticing.
-Wrong: write them as a skill. It starts on unrelated work.
-Check: no point is about commits, branches, file etiquette, or how to call a script.
-
 SKILL_MD_MAX_1200_WORDS_DETAIL_IN_REFERENCES — The main file loads on every use; the number is a starting point.
 Wrong: keep all 36 points in one file. One skill loaded 3,104 words per task, against 1,272 after the split, with the same facts right.
 Check: `SKILL.md` is at most 1,200 words, or every point over that is needed on nearly every task.
 
 REFERENCE_FILE_PER_STEP_OR_CASE_NOT_PER_TOPIC_SIZE — The agent then opens one file for one job.
 Wrong: split by length into `part-1.md` and `part-2.md`. The agent must open both to find one point.
-Check: one situation in the `# References` table leads to each file.
+Check: one situation in `# References` leads to each file.
 
 CRITICAL_SAFETY_POINT_STAYS_IN_SKILL_MD — An agent can skip a reference file.
 Wrong: move "back up before you migrate" to a reference. The one run that skips the file loses data.
 Check: no point that guards data, money, or access is only in a reference file.
 
-UNORDERED_WORK_GETS_REFERENCES_TABLE_NOT_STEPS — A step exists only where doing it out of order causes a defect.
+UNORDERED_WORK_GETS_REFERENCES_LINES_NOT_STEPS — A step exists only where doing it out of order causes a defect.
 Wrong: turn a list of design rules into steps. It looks like a procedure and hides the steps whose order matters.
 Check: each step names, or plainly has, a defect that its order prevents.
 
@@ -92,10 +87,6 @@ Check: each edit fixes a problem you can name. Converting a unit to a new format
 SKILL_AT_CLAUDE_SKILLS_NAME_SKILL_MD — Long material sits beside it under `references/`, so it is copied with the skill.
 Wrong: keep reference material elsewhere in the repo. It is lost when the skill is installed in another one.
 Check: the file is `.claude/skills/<skill-name>/SKILL.md`, and every path it names exists.
-
-FRONTMATTER_NAME_DESCRIPTION_PLUS_ONLY_KEYS_THAT_ACT — Frontmatter is the settings block between the `---` lines at the top.
-Wrong: add a key for decoration. It looks like working configuration, and a rule hidden there never reaches the reader.
-Check: every key beyond `name` and `description` changes how the skill runs.
 
 # Validation
 

@@ -29,10 +29,8 @@ Done when one full run passes every check.
 
 # References
 
-| Situation                                                                | File                                                                |
-| ------------------------------------------------------------------------ | ------------------------------------------------------------------- |
-| Reading a large time-ordered stream, or input nested to an unknown depth | `references/time-ordered-stream-groups-and-deeply-nested-input.md`  |
-| Writing tests, or setting up pyright and Ruff                            | `references/hypothesis-properties-pyright-strict-and-ruff-rules.md` |
+Reading a large time-ordered stream, or input nested to an unknown depth: `references/time-ordered-stream-groups-and-deeply-nested-input.md`
+Writing tests, or setting up pyright and Ruff: `references/hypothesis-properties-pyright-strict-and-ruff-rules.md`
 
 # Reasoning Principles
 

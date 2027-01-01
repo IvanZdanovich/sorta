@@ -19,7 +19,7 @@ Wrong: write "Something went wrong". The user is stuck.
 Check: every error message names the problem and a next step.
 
 ERROR_WITHOUT_BLAME_JOKE_INVALID_OR_INCORRECT — "Enter a date in the future" works better than "Invalid date".
-Wrong: use jokes or blaming words. Humour goes stale on a repeated error, as NN/g notes, and users feel at fault.
+Wrong: use jokes or blaming words. Humour goes stale on a repeated error, and users feel at fault.
 Check: no error text holds one of these words.
 
 MODAL_ALERT_ONLY_FOR_A_DECISION_NOW — Use inline text or a toast otherwise, and offer undo for a common action.

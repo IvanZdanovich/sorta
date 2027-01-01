@@ -32,11 +32,9 @@ Done when the suite passes and each double-check finding from this change is fix
 
 # References
 
-| Situation                                                             | File                                                            |
-| --------------------------------------------------------------------- | --------------------------------------------------------------- |
-| The code under test calls storage, another service, or the clock      | `references/fakes-mocks-clocks-and-test-database.md`            |
-| A rule must hold for all inputs                                       | `references/hypothesis-properties-and-pinned-examples.md`       |
-| Configuring pytest, speeding up runs, or reading coverage and mutants | `references/pytest-strict-config-xdist-coverage-and-mutants.md` |
+The code under test calls storage, another service, or the clock: `references/fakes-mocks-clocks-and-test-database.md`
+A rule must hold for all inputs: `references/hypothesis-properties-and-pinned-examples.md`
+Configuring pytest, speeding up runs, or reading coverage and mutants: `references/pytest-strict-config-xdist-coverage-and-mutants.md`
 
 # Reasoning Principles
 
