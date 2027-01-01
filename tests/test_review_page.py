@@ -584,6 +584,33 @@ class ViewTest(PageTest):
         page.wait_for_timeout(600)
         self.expect_title("Typed meanwhile")
 
+    def test_a_late_answer_to_a_click_keeps_text_typed_in_the_item_that_opened_by_itself(self):
+        self.add(2)
+        page, held = self.open(path="view=list"), []
+        page.route(re.compile(r"/api/files/\d+$"), lambda route: held.append(route))
+        page.goto(page.url.replace("&view=list", "").replace("view=list", ""))
+        page.wait_for_selector(".card")
+        page.wait_for_timeout(100)
+        page.locator(".card").first.click()
+        page.wait_for_timeout(100)
+        self.assertEqual(len(held), 2)
+        held[0].continue_()
+        self.expect_title("Invoice 000")
+        page.locator("#f-title").fill("Typed meanwhile")
+        held[1].continue_()
+        page.wait_for_timeout(300)
+        self.expect_title("Typed meanwhile")
+
+    def test_a_click_on_the_open_item_leaves_its_buttons_in_place(self):
+        self.add(2)
+        page = self.open()
+        self.expect_title("Invoice 000")
+        page.evaluate("window.sameButton=document.getElementById('approve')")
+        with page.expect_response(re.compile(r"/api/files/\d+$")):
+            page.locator(".card.on").click()
+        page.wait_for_timeout(100)
+        self.assertTrue(page.evaluate("document.getElementById('approve')===window.sameButton"))
+
     def test_the_details_show_the_place_in_the_library(self):
         folder = self.lib / "Finance - Invoices"
         folder.mkdir(parents=True)
@@ -1647,6 +1674,24 @@ class SelectionTest(PageTest):
         page.locator("#undo").click()
         self.expect_text("#msg", "2 put back from the Trash")
         self.assertEqual(len(list(self.src.iterdir())), 3)
+
+    def test_undo_waits_until_it_knows_the_latest_action(self):
+        self.add(2)
+        page = self.open()
+        self.expect_title("Invoice 000")
+        page.locator("#pick-all").click()
+        self.button("Approve 2").click()
+        page.wait_for_selector("#undo:enabled")
+        page.route(re.compile(r"/api/files/\d+$"), lambda route: (time.sleep(0.5), route.continue_()))
+        page.locator("#nav button", has_text="Approved").click()
+        self.expect_title("Invoice 000")
+        page.locator("#pick-all").click()
+        self.button("Copy 2 to library").click()
+        self.expect_text("#msg", "2 copied into the library")
+        self.assertTrue(page.locator("#undo").is_disabled())
+        page.locator("#undo").click()
+        page.locator("#nav button", has_text="Approved2").wait_for()
+        self.assertEqual((self.count("approved"), self.count("applied")), (2, 0))
 
     def copies(self):
         """One item with two identical files, one of them in another folder."""

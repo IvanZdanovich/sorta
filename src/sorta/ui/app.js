@@ -253,7 +253,7 @@ async function overview(){
 }
 function setButtons(){
   const other=shown.q!==query();  // the list on its way is not the one shown
-  const off={apply:other||status!=="approved"||!shown.total,undo:!last.undoable,confident:other||!shown.confident};
+  const off={apply:other||status!=="approved"||!shown.total,undo:!last.undoable||working>0,confident:other||!shown.confident};
   for(const id in off)$(id).disabled=off[id]||held.has(id);
   $("undo").textContent=last.undo_work?`Undo ${last.undo_work}`:"Undo";
 }
@@ -375,7 +375,8 @@ async function show(id){
   if(current?.id!==id){if(!canLeave())return;drawing=false}
   const other=current?.id!==id;
   dirty=false;const got=await api("/api/files/"+id);
-  if(!other&&current?.id===id&&edited())return;  // typed while the same item was read again
+  // The item may be open by now, as the first one opens by itself. It is then drawn again only if it changed, and never over typed text.
+  if(current?.id===id&&(edited()||JSON.stringify(got)===JSON.stringify(current)))return;
   current=got;detail();markCurrent();
   if(other)$("detail").scrollTop=0;
 }
@@ -1293,12 +1294,13 @@ async function refreshPane(){
   for(const n of fields()){const was=typed.find(([k])=>k===key(n));if(was)n.value=was[1]}
   for(const n of $("side-body").querySelectorAll("details>summary"))if(unfolded.includes(n.textContent))n.parentElement.open=true;
 }
+let working=0;  // actions after which Undo does not know yet what it would reverse
 /** Work on many items. The button rests a moment afterwards, so that a double click never starts a second round. */
 const batch=(id,path,doing,done,payload=()=>({}))=>guard(async()=>{
   if(writing)throw stillBusy();
   if(held.has(id)||!canLeave())return;
   const body=payload(),focused=document.activeElement===$(id),rest=new Promise(r=>setTimeout(r,800));
-  held.add(id);setButtons();
+  held.add(id);working++;setButtons();
   try{
     say((typeof doing==="function"?doing():doing)+"…",BUSY);
     const work=api(path,body);
@@ -1308,7 +1310,7 @@ const batch=(id,path,doing,done,payload=()=>({}))=>guard(async()=>{
     if(current&&!edited())await show(current.id);
   }finally{
     try{await refresh();await refreshPane()}finally{
-      await rest;held.delete(id);setButtons();
+      working--;setButtons();await rest;held.delete(id);setButtons();
       if(focused&&document.activeElement===document.body)($(id)||(picked.size?$("p-clear"):null))?.focus();
     }
   }
